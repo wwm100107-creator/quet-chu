@@ -32,8 +32,8 @@ lay() {
 data=https://raw.githubusercontent.com/tesseract-ocr
 lay $data/tessdata_best/$BEST/vie.traineddata b6b49293d95d0b6dbd8780174627e82c75be957b6f4ed9862155540d6b00bb45 "$OUT/no-ron/vie.traineddata"
 lay $data/tessdata_best/$BEST/eng.traineddata 8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba "$OUT/no-ron/eng.traineddata"
-lay $data/tessdata/$FULL/vie.traineddata 005dcf92c020975777b3aeab17ae51dea705a2ef4d5edb442990209d6632ef57 "$OUT/co-dien/vie.traineddata"
-lay $data/tessdata/$FULL/eng.traineddata 8ceaec8aa05bba2a7b63976c2cbb02479e8c6ca1ed4bb4b89a37553c6c87c144 "$OUT/co-dien/eng.traineddata"
+lay $data/tessdata/$FULL/vie.traineddata 164d9bed7e5a6444586d39434cc1adf4df976cfe23cffd6468e444c94703640a "$OUT/co-dien/vie.traineddata"
+lay $data/tessdata/$FULL/eng.traineddata daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047 "$OUT/co-dien/eng.traineddata"
 
 mkdir -p "$OUT/llama" "$OUT/tesseract"
 llama=https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA/llama-$LLAMA-bin
