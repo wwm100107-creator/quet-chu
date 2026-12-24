@@ -1,0 +1,134 @@
+name: Đóng gói
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mo_hinh:
+        description: Chạy thêm phép thử với mô hình thật (tải 7,7 GB, chậm)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "13.3"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  goi:
+    name: ${{ matrix.ten }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ten: windows-x64, may: windows-2022 }
+          # Bản cũ nhất còn được hỗ trợ, để app chạy được trên nhiều bản Linux.
+          - { ten: linux-x64, may: ubuntu-22.04 }
+          - { ten: macos-arm64, may: macos-15 }
+    runs-on: ${{ matrix.may }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc -V
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/cache@v6
+        id: engine
+        with:
+          path: engine
+          key: engine-${{ matrix.ten }}-${{ hashFiles('dong-goi/engine.sh') }}
+      - name: Lấy bộ đọc chữ
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: bash dong-goi/engine.sh
+      - name: Dựng app
+        run: cargo build --release --locked
+      - name: Kiểm thử
+        run: cargo test --release --locked
+      - name: Đóng gói
+        run: bash dong-goi/goi.sh
+      - name: Chạy thử gói
+        run: bash dong-goi/thu.sh
+      - name: Mở cửa sổ app
+        run: bash dong-goi/mo-cua-so.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: goi-${{ matrix.ten }}
+          path: dist/quet-chu-*
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: anh-${{ matrix.ten }}
+          path: dist/anh
+          if-no-files-found: ignore
+
+  mo-hinh:
+    name: Mô hình thật, ${{ matrix.ten }}
+    if: inputs.mo_hinh
+    needs: goi
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ten: linux-x64, may: ubuntu-22.04 }
+          - { ten: macos-arm64, may: macos-15 }
+    runs-on: ${{ matrix.may }}
+    timeout-minutes: 120
+    env:
+      QUETCHU_DATA: ${{ github.workspace }}/du-lieu
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: engine
+          key: engine-${{ matrix.ten }}-${{ hashFiles('dong-goi/engine.sh') }}
+      - uses: actions/download-artifact@v8
+        with: { name: "goi-${{ matrix.ten }}", path: dist }
+      # Máy của GitHub không có card đồ họa: Linux chạy cả trang bằng CPU, Mac chỉ đủ RAM cho mô hình soi chữ.
+      - name: Tải mô hình rồi đọc cả trang mẫu
+        if: runner.os == 'Linux'
+        env: { QUETCHU_CARD: none, THU_MO_HINH: "1", SAI_NHIEU_NHAT: "2" }
+        run: |
+          chmod +x dist/*.AppImage && mkdir -p dist/tam
+          dist/quet-chu-*.AppImage --appimage-extract-and-run --cli --tai-mo-hinh
+          time bash dong-goi/thu.sh
+          ! pgrep -f llama-server
+      - name: Mở mô hình soi chữ
+        if: runner.os == 'macOS'
+        run: |
+          rustup default stable
+          mkdir -p "$QUETCHU_DATA/soi-chu" && cd "$QUETCHU_DATA/soi-chu"
+          for f in $(grep -oE 'https://huggingface.co/hataphu/[^"]+' "$GITHUB_WORKSPACE/src/store.rs"); do curl -fsSLO --retry 5 "$f"; done
+          cd "$GITHUB_WORKSPACE"
+          engine/llama/llama-server --list-devices
+          QUETCHU_ENGINE=$PWD/engine cargo test --release --locked --test mo_hinh -- --ignored --nocapture ||
+            QUETCHU_CARD=none QUETCHU_ENGINE=$PWD/engine cargo test --release --locked --test mo_hinh -- --ignored --nocapture
+
+  phat-hanh:
+    name: Phát hành
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: goi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { pattern: goi-*, path: goi, merge-multiple: true }
+      - run: cd goi && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" goi/* --title "Quét Chữ ${GITHUB_REF_NAME#v}" --notes-file dong-goi/ghi-chu.md --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

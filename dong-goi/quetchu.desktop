@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Quét Chữ
+Comment=Đọc chữ từ ảnh chụp trang sách, chạy ngay trên máy
+Comment[en]=Turn photos of book pages into text, on your own computer
+Exec=quetchu %F
+Icon=quetchu
+Categories=Graphics;Scanning;OCR;
+MimeType=image/jpeg;image/png;image/bmp;image/webp;image/tiff;
+StartupWMClass=quetchu
+Terminal=false

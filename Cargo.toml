@@ -1,0 +1,45 @@
+[package]
+name = "quetchu"
+version = "1.0.0"
+edition = "2024"
+description = "Quét chữ từ ảnh chụp trang sách, tự ghép hình sup, chạy hoàn toàn trên máy"
+license = "MIT"
+repository = "https://github.com/wwm100107-creator/quet-chu"
+publish = false
+default-run = "quetchu"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "quetchu"
+path = "src/main.rs"
+
+[[bin]]
+name = "quetchu-cli"
+path = "src/bin/cli.rs"
+
+[profile.dev]
+opt-level = 2
+
+[dependencies]
+anyhow = "1.0.105"
+docx-rs = "0.4.22"
+eframe = "0.38.1"
+fs4 = "1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "tiff"] }
+kamadak-exif = "0.6.2"
+pdf-writer = "0.16.0"
+rayon = "1.12.0"
+rfd = "0.18.0"
+serde_json = "1.0.157"
+sha2 = "0.11"
+subsetter = "0.2.6"
+ttf-parser = "0.25.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
+
+[build-dependencies]
+winresource = "0.1"

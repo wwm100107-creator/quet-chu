@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#14857B"/><stop offset="1" stop-color="#0B5C56"/></linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="228" fill="url(#g)"/>
+  <!-- Chữ "ư" của "Quét Chữ" -->
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M288 470V640a174 174 0 0 0 348 0V470" stroke-width="120"/>
+    <path d="M650 536C742 536 800 486 800 392" stroke-width="80"/>
+  </g>
+  <!-- Dấu ngã tô vàng như từ app đánh dấu cần xem lại -->
+  <path d="M310 300C344 212 416 208 466 252S578 300 614 210" fill="none" stroke="#FFD447" stroke-width="96" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

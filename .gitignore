@@ -1,0 +1,11 @@
+/target
+/dist
+# Chương trình đọc chữ và mô hình: lấy bằng dong-goi/engine.sh
+/engine
+# Ảnh và kết quả thử riêng, không bao giờ đưa lên
+/hinh
+/thu-chandra
+/*.exe
+/*.docx
+/*.pdf
+/*.txt

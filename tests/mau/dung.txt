@@ -1,0 +1,10 @@
+CHƯƠNG 1. ÁNH SÁNG VÀ TRANG GIẤY
+1.1. Vì sao ảnh chụp khó đọc
+Một trang giấy chụp bằng điện thoại hiếm khi phẳng. Gáy sách kéo cong các dòng chữ, bóng tay che mất một góc, còn đèn trần thì để lại một vệt sáng ở giữa trang. Mắt người bỏ qua những thứ đó rất dễ, nhưng máy thì nhìn thấy tất cả và phải tự gỡ ra từng lớp một.
+Chữ tiếng Việt còn khó hơn vì dấu rất nhỏ. Dấu hỏi và dấu ngã chỉ khác nhau một nét uốn; chữ “đ” hơn chữ “d” đúng một gạch ngang. Ảnh mờ đi một chút là hai chữ ấy trông như nhau.
+1.2. Chụp thêm ảnh gần
+Cách đơn giản nhất là chụp thêm vài tấm ở gần. Tấm ảnh gần có ít dòng hơn, nhưng mỗi nét chữ rộng gấp đôi, gấp ba. Khi đặt nó chồng lên đúng chỗ của trang lớn, phần chữ mờ được thay bằng phần chữ rõ.
+Muốn đặt đúng chỗ, hai tấm ảnh cần chung nhau vài dòng. Vì vậy khi chụp gần, hãy chừa thêm hai đến ba dòng phía trên và phía dưới.
+1.3. Kiểm tra lại
+Không có cách đọc nào đúng tuyệt đối. Những từ còn ngờ vực được tô vàng để người đọc dò lại với trang gốc. Số liệu, tên riêng và ngày tháng là ba thứ nên xem kỹ nhất, vì sai một chữ số cũng đủ làm hỏng cả bảng tính.
+1

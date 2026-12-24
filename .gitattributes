@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.ttf binary
+# Câu lệnh cho mô hình phải giống hệt bản đã thử, kể cả ký tự xuống dòng.
+src/prompt.txt -text
