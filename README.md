@@ -42,8 +42,10 @@ Terminal: `xattr -dr com.apple.quarantine /Applications/QuetChu.app`
 ### Đã thử tới đâu
 
 - **Windows**: thử kỹ với ảnh thật, có card đồ họa.
-- **Linux, macOS**: được dựng và chạy thử tự động trên máy của GitHub, vốn không có card đồ họa rời. Chưa ai thử
-  tốc độ trên card thật. Bạn gặp lỗi thì [báo giúp](https://github.com/wwm100107-creator/quet-chu/issues).
+- **Linux**: thử tự động trọn vẹn, từ tải mô hình tới đọc xong trang mẫu, nhưng bằng CPU. Chưa thử trên card đồ họa thật.
+- **macOS**: thử tự động trên máy Mac ảo: mở app, bộ đọc phụ, mô hình soi chữ. Chưa thử mô hình đọc cả trang vì máy ảo
+  thiếu RAM.
+- Bạn gặp lỗi thì [báo giúp](https://github.com/wwm100107-creator/quet-chu/issues).
 - Mac chip Intel chưa được hỗ trợ.
 
 ## Dùng
@@ -78,8 +80,9 @@ quetchu-cli --help
 
 Trong AppImage: `./quet-chu-….AppImage --cli …`. Trên Mac: `/Applications/QuetChu.app/Contents/MacOS/quetchu-cli`.
 
-Máy có nhiều card thì chọn bằng biến `QUETCHU_CARD` (tên lấy từ `llama-server --list-devices`). `QUETCHU_CARD=none` chạy
-bằng CPU, đọc được nhưng mất nhiều phút mỗi trang.
+Máy có nhiều card thì chọn bằng biến `QUETCHU_CARD` (tên lấy từ `llama-server --list-devices`). Máy không có card
+đồ họa phù hợp vẫn chạy được mô hình bằng CPU với `QUETCHU_CARD=none`: đọc đúng như dùng card nhưng rất chậm, đo trên
+máy 4 nhân mất khoảng 4 phút một trang, và cần từ 12 GB RAM.
 
 ## Mô hình nằm ở đâu, gỡ app thế nào
 

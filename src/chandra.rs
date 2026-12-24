@@ -36,6 +36,18 @@ pub const LINE: Spec = Spec { dir: "soi-chu", model: "paddleocr-vl-1.6-vi-v5.bf1
 /// Một ký tự mô hình viết ra, kèm mức tự tin 0..1.
 pub type Letter = (char, f32);
 
+/// Tiến trình mô hình tự tắt khi đang mở.
+#[derive(Debug)]
+struct Died(std::process::ExitStatus);
+
+impl std::fmt::Display for Died {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "mô hình không khởi động được ({})", self.0)
+    }
+}
+
+impl std::error::Error for Died {}
+
 pub struct Reader {
     child: Child,
     port: u16,
@@ -107,9 +119,20 @@ fn server(e: &Engine) -> PathBuf {
 impl Reader {
     /// Mở mô hình và đợi tới khi nó sẵn sàng.
     pub fn start(e: &Engine, spec: &Spec, cancel: &AtomicBool) -> Result<Reader> {
+        let device = device(e, spec)?;
+        Reader::open(e, spec, &device, &[], cancel).or_else(|why| {
+            // Có card không chạy nổi phần nhìn ảnh (thiếu kiểu số bf16) nên tiến trình tự tắt. Để CPU lo phần đó
+            // thì chậm hơn nhưng vẫn đọc được.
+            if device == "none" || !why.is::<Died>() || cancel.load(Relaxed) {
+                return Err(why);
+            }
+            Reader::open(e, spec, &device, &["--no-mmproj-offload"], cancel).map_err(|_| why)
+        })
+    }
+
+    fn open(e: &Engine, spec: &Spec, device: &str, more: &[&str], cancel: &AtomicBool) -> Result<Reader> {
         let find = |file| e.model(spec.dir, file).with_context(|| format!("chưa tải file {file}"));
         let (exe, model, eyes) = (server(e), find(spec.model)?, find(spec.eyes)?);
-        let device = device(e, spec)?;
         // Xin hệ điều hành một cổng đang trống.
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -119,22 +142,23 @@ impl Reader {
             .arg(&model)
             .arg("--mmproj")
             .arg(&eyes)
-            .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-dev", &device, "-ngl", "99"])
+            .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-dev", device, "-ngl", "99"])
             .args(["-c", &spec.context.to_string(), "-np", &spec.slots.to_string(), "-fa", "on", "--offline", "--no-webui"])
+            .args(more)
             .env("LLAMA_API_KEY", &key)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .context("không chạy được llama-server")?;
         let leash = leash::Leash::hold(&child);
-        let mut r = Reader { child, port, key, slow: device == "none", _leash: leash };
+        let mut r = Reader { child, port, key, slow: device == "none" || !more.is_empty(), _leash: leash };
         let t = Instant::now();
         loop {
             if cancel.load(Relaxed) {
                 bail!("đã dừng theo yêu cầu");
             }
             if let Some(s) = r.child.try_wait()? {
-                bail!("mô hình không khởi động được ({s})");
+                return Err(Died(s).into());
             }
             if r.call("GET", "/health", "", cancel, Duration::from_secs(5)).is_ok_and(|b| b.contains("\"ok\"")) {
                 return Ok(r);

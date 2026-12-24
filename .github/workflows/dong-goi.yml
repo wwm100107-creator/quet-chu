@@ -115,8 +115,9 @@ jobs:
           for f in $(grep -oE 'https://huggingface.co/hataphu/[^"]+' "$GITHUB_WORKSPACE/src/store.rs"); do curl -fsSLO --retry 5 "$f"; done
           cd "$GITHUB_WORKSPACE"
           engine/llama/llama-server --list-devices
-          QUETCHU_ENGINE=$PWD/engine cargo test --release --locked --test mo_hinh -- --ignored --nocapture ||
-            QUETCHU_CARD=none QUETCHU_ENGINE=$PWD/engine cargo test --release --locked --test mo_hinh -- --ignored --nocapture
+          # Card ảo ở đây không chạy được phần nhìn ảnh, nên đây cũng là phép thử đường lui trong `Reader::start`.
+          QUETCHU_ENGINE=$PWD/engine cargo test --release --locked --test mo_hinh -- --ignored --nocapture
+          ! pgrep -f llama-server
 
   phat-hanh:
     name: Phát hành
