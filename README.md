@@ -81,8 +81,8 @@ quetchu-cli --help
 Trong AppImage: `./quet-chu-….AppImage --cli …`. Trên Mac: `/Applications/QuetChu.app/Contents/MacOS/quetchu-cli`.
 
 Máy có nhiều card thì chọn bằng biến `QUETCHU_CARD` (tên lấy từ `llama-server --list-devices`). Máy không có card
-đồ họa phù hợp vẫn chạy được mô hình bằng CPU với `QUETCHU_CARD=none`: đọc đúng như dùng card nhưng rất chậm, đo trên
-máy 4 nhân mất khoảng 4 phút một trang, và cần từ 12 GB RAM.
+đồ họa phù hợp vẫn chạy được mô hình bằng CPU với `QUETCHU_CARD=none`: đọc trang mẫu đúng như dùng card nhưng rất chậm,
+khoảng 4 phút một trang trên máy 4 nhân, 16 GB RAM.
 
 ## Mô hình nằm ở đâu, gỡ app thế nào
 
