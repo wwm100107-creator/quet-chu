@@ -51,9 +51,10 @@ impl Engine {
     /// `QUETCHU_ENGINE` chỉ thẳng một thư mục khác.
     pub fn locate() -> Result<Engine> {
         if let Some(d) = std::env::var_os("QUETCHU_ENGINE") {
-            return Ok(Engine { root: d.into() });
+            return Ok(Engine { root: std::path::absolute(d)? });
         }
-        let exe = std::env::current_exe().and_then(|e| e.canonicalize()).context("Không biết app đang nằm ở đâu")?;
+        // Lần theo liên kết của Unix. Trên Windows việc đó trả về dạng `\\?\C:\...` mà Tesseract không đọc được.
+        let exe = std::env::current_exe().and_then(|e| if cfg!(unix) { e.canonicalize() } else { Ok(e) }).context("Không biết app đang nằm ở đâu")?;
         exe.ancestors()
             .skip(1)
             .take(4)
@@ -72,25 +73,23 @@ impl Engine {
         [Some(self.root.clone()), crate::store::data_dir()].into_iter().flatten().map(|d| d.join(dir).join(file)).find(|p| p.is_file())
     }
 
-    fn data_dir(&self, mode: Mode) -> PathBuf {
-        self.root.join(match mode {
-            Mode::Classic => "co-dien",
-            Mode::Neural => "no-ron",
-        })
-    }
-
     /// Đọc một ảnh xám. `stretch` kéo giãn ngang trước khi đọc; toạ độ trả về theo ảnh gốc.
     pub fn read(&self, g: &Gray, mode: Mode, lang: &str, psm: u32, scale: (f32, f32), cancel: &AtomicBool) -> Result<Vec<Word>> {
         let (w, h) = (((g.w as f32 * scale.0) as usize).max(8), ((g.h as f32 * scale.1) as usize).max(8));
         let im = if w == g.w && h == g.h { g.clone() } else { g.resize(w, h) };
         let mut png = Vec::new();
         im.to_image().write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)?;
+        let data = match mode {
+            Mode::Classic => "co-dien",
+            Mode::Neural => "no-ron",
+        };
         let mut cmd = Command::new(self.tesseract());
         cmd.args(["stdin", "stdout", "--dpi", "300"])
             .args(["--oem", if mode == Mode::Classic { "0" } else { "1" }])
             .args(["--psm", &psm.to_string(), "-l", lang])
-            .arg("--tessdata-dir")
-            .arg(self.data_dir(mode))
+            // Tesseract trên Windows đọc sai đường dẫn có dấu tiếng Việt, nên đứng sẵn ở đó và chỉ đưa tên thư mục.
+            .current_dir(&self.root)
+            .args(["--tessdata-dir", data])
             .args(["-c", "tessedit_create_tsv=1", "-c", "tessedit_create_txt=0"])
             // Bảng TSV chỉ có hộp của từ; hOCR in kèm hộp của từng chữ cái.
             .args(["-c", "tessedit_create_hocr=1", "-c", "hocr_char_boxes=1"])

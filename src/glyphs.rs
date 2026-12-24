@@ -87,11 +87,17 @@ mod tests {
 
     #[test]
     fn draws_marks_where_they_belong() {
-        let d = crate::fonts::serif(false);
-        let f = Face::parse(&d, 0).unwrap();
-        let ink = |c, y0: usize, y1: usize| draw(&f, c, 41, 66, 30.0, 52.0).unwrap()[y0 * 41..y1 * 41].iter().sum::<f32>();
-        assert!(ink('á', 20, 30) > 5.0 && ink('a', 20, 30) < 1.0);
-        assert!(ink('ạ', 54, 62) > 3.0 && ink('a', 54, 62) < 1.0);
-        assert!((ink('đ', 0, 66) - ink('d', 0, 66)) > 5.0);
+        // Phông của máy đang chạy và phông mang theo app.
+        let own: [&[u8]; 2] = [include_bytes!("../assets/fonts/LiberationSerif-Regular.ttf"), include_bytes!("../assets/fonts/LiberationSans-Regular.ttf")];
+        for d in [&*crate::fonts::serif(false), &*crate::fonts::sans(false)].into_iter().chain(own) {
+            let f = Face::parse(d, 0).unwrap();
+            let ink = |c, y0: usize, y1: usize| draw(&f, c, 41, 66, 30.0, 52.0).unwrap()[y0 * 41..y1 * 41].iter().sum::<f32>();
+            // Dấu nằm phần trên hoặc phần dưới ô, chữ trơn thì ở đó gần như không có mực.
+            let (sac, tron) = (ink('á', 18, 28), ink('a', 18, 28));
+            assert!(sac > 5.0 && tron < 1.0, "trên: {sac} {tron}");
+            let (nang, tron) = (ink('ạ', 54, 62), ink('a', 54, 62));
+            assert!(nang > 3.0 && tron < 1.5, "dưới: {nang} {tron}");
+            assert!(ink('đ', 0, 66) - ink('d', 0, 66) > 5.0);
+        }
     }
 }
