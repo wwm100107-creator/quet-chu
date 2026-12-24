@@ -85,6 +85,7 @@ case "$(uname -s)-$(uname -m)" in
     mkdir "$TMP/t" && 7z x -y -bso0 -o"$TMP/t" "$TMP/t.exe"
     # Chỉ lấy các thư viện mà tesseract.exe thật sự gọi tới.
     cp "$TMP/t/tesseract.exe" "$OUT/tesseract/"
+    cp dong-goi/tesseract.exe.manifest "$OUT/tesseract/"
     (cd "$TMP/t" && ldd tesseract.exe | awk '{print $1}' | while read -r f; do if [ -f "$f" ]; then cp "$f" "$OUT/tesseract/"; fi; done)
     mkdir -p "$OUT/tesseract/doc" && cp "$TMP"/t/doc/{AUTHORS,LICENSE,sbom.spdx.json} "$OUT/tesseract/doc/" ;;
   *) echo "Chưa hỗ trợ $(uname -sm). App chạy trên Windows x64, Linux x64 và macOS chip Apple." >&2; exit 1 ;;
