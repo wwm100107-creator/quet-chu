@@ -10,7 +10,7 @@ bo_engine=(tesseract llama no-ron co-dien)
 giay_phep() {
   mkdir -p "$1"
   cp LICENSE "$1/quet-chu.txt"
-  cp assets/fonts/*-OFL.txt "$1/"
+  cp assets/fonts/*-OFL.txt dong-goi/giay-phep/*.txt "$1/"
   cargo metadata --locked --format-version 1 --filter-platform "$2" |
     jq -r '.packages[] | select(.source != null) | [.name, .version, (.license // "?"), (.manifest_path | sub("[/\\\\]Cargo.toml$"; ""))] | @tsv' | tr -d '\r' | sort |
     while IFS=$'\t' read -r ten ban phep noi; do

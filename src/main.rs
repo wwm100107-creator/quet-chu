@@ -114,6 +114,8 @@ struct App {
     find: Option<(String, String)>,
     need: Option<Need>,
     logo: Option<TextureHandle>,
+    /// Đã xem cửa sổ có vừa màn hình chưa.
+    fitted: bool,
 }
 
 impl App {
@@ -146,6 +148,7 @@ impl App {
             find: None,
             need: None,
             logo: None,
+            fitted: false,
         };
         a.need = need(&cc.egui_ctx);
         if !args.is_empty() {
@@ -853,6 +856,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        if let (false, Some(screen)) = (self.fitted, ctx.input(|i| i.viewport().monitor_size)) {
+            self.fitted = true;
+            // Laptop màn hình nhỏ: cửa sổ mặc định sẽ tràn ra ngoài, phủ kín màn hình thì vừa khít.
+            let size = ctx.content_rect().size();
+            if size.x + 40.0 > screen.x || size.y + 80.0 > screen.y {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
             self.add(dropped, &ctx);
