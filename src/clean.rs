@@ -58,8 +58,13 @@ pub fn letter_height(cs: &[Component]) -> usize {
         .filter(|c| c.h() >= 7 && c.w() >= 4 && c.w() < c.h() * 4 && c.h() < c.w() * 5 && c.px.len() > 25)
         .map(|c| (c.h(), c.px.len().min(c.h() * c.h())))
         .collect();
-    let total: usize = hs.iter().map(|h| h.1).sum();
     hs.sort_unstable();
+    // Trang toàn hình: vài mảng khổng lồ nặng hơn cả nghìn chữ. Mảng nào cao gấp mấy lần cỡ thường gặp thì không phải chữ.
+    let tall: usize = hs.iter().map(|h| h.0).sum();
+    let mut half = 0;
+    let usual = hs.iter().find(|h| { half += h.0; half * 2 >= tall }).map_or(0, |h| h.0);
+    hs.retain(|h| h.0 <= usual * 4);
+    let total: usize = hs.iter().map(|h| h.1).sum();
     let mut acc = 0;
     for (h, n) in hs {
         acc += n;
@@ -80,10 +85,17 @@ pub struct Leader {
 
 pub struct Cleaned {
     pub img: Gray,
+    /// Như `img` nhưng còn nguyên đường kẻ bảng, gạch phân số và hình: để mô hình đọc và để người dùng xem. Thiếu gạch
+    /// phân số thì mô hình không hiểu hai dòng chữ lơ lửng là gì.
+    pub full: Gray,
+    /// Góc trên trái của phần giữ lại.
+    pub off: (usize, usize),
     pub leaders: Vec<Leader>,
     /// Bề ngang chia bề cao điển hình của chữ. Chữ in bình thường khoảng 0,9; chụp nghiêng thì nhỏ hơn.
     pub aspect: f32,
     pub letter: usize,
+    /// Mỗi cột của `img` lấy từ cột nào của ảnh đưa vào; rỗng nghĩa là giữ nguyên.
+    pub columns: Vec<f32>,
 }
 
 /// Bỏ các mảng không phải chữ (bóng gáy sách, mép giấy) khỏi bản đồ mực dùng để đo độ nghiêng.
@@ -157,6 +169,9 @@ pub fn clean(g: &Gray) -> Cleaned {
     let mut img = even_ink(g);
     let cs = components(&img, 0.72);
     let letter = letter_height(&cs);
+    let mut full = img.clone();
+    let mut letters: Vec<&Component> = Vec::new();
+    let mut pictures: Vec<&Component> = Vec::new();
     for c in &cs {
         let (w, h) = (c.w(), c.h());
         let dark = c.px.iter().map(|&i| img.d[i as usize]).fold(1.0f32, f32::min);
@@ -165,15 +180,88 @@ pub fn clean(g: &Gray) -> Cleaned {
         let smudge = dark > 0.5 && (c.px.len() < letter * letter / 6 || h > letter * 2);
         let huge = h > letter * 5 || (w > letter * 12 && fill < 0.12) || (w > letter * 6 && h * 5 < letter * 4 && h > letter / 6 && fill > 0.6);
         let speck = c.px.len() < 6;
+        if huge && dark < 0.3 && h > letter * 4 && w > letter * 4 && c.x0 > 2 && c.x1 + 3 < g.w {
+            pictures.push(c);
+        }
         if smudge || huge || speck {
             for &i in &c.px {
                 img.d[i as usize] = 1.0;
+                if smudge || speck {
+                    full.d[i as usize] = 1.0;
+                }
+            }
+        } else if dark < 0.3 && h * 3 > letter && h < letter * 3 && w * 6 > letter {
+            letters.push(c);
+        }
+    }
+    let (off, size) = body(&letters, &pictures, letter, g.w, g.h);
+    let mut img = cut(&img, off, size);
+    let mut full = cut(&full, off, size);
+    // Vệt gáy sách, mép giấy chạy tới sát mép phần giữ lại; khung bảng và hình thì nằm gọn bên trong.
+    for c in components(&full, 0.72).iter().filter(|c| (c.h() > letter * 4 || c.w() > letter * 4) && (c.x0 < 3 || c.y0 < 3 || c.x1 + 4 > full.w || c.y1 + 4 > full.h)).collect::<Vec<_>>() {
+        for &i in &c.px {
+            let (x, y) = (i as usize % size.0, i as usize / size.0);
+            for yy in y.saturating_sub(2)..=(y + 2).min(size.1 - 1) {
+                full.d[yy * size.0 + x.saturating_sub(2)..=yy * size.0 + (x + 2).min(size.0 - 1)].fill(1.0);
             }
         }
     }
-    let (mut img, aspect) = even_width(img, letter);
-    let leaders = take_leaders(&mut img, letter);
-    Cleaned { img, leaders, letter, aspect }
+    let (even, aspect, columns) = even_width(img, letter);
+    img = even;
+    if !columns.is_empty() {
+        full = stretch(&full, &columns);
+    }
+    let leaders = take_leaders(&mut img, &mut full, letter);
+    Cleaned { img, full, off, leaders, letter, aspect, columns }
+}
+
+/// Vùng có chữ, chừa lề: bỏ phần gáy sách, chồng trang bên cạnh và mép bàn. Vài chữ lạc bên ngoài thì không tính.
+fn body(letters: &[&Component], pictures: &[&Component], letter: usize, w: usize, h: usize) -> ((usize, usize), (usize, usize)) {
+    if letters.len() < 40 {
+        return ((0, 0), (w, h));
+    }
+    let span = |lo: &dyn Fn(&Component) -> usize, hi: &dyn Fn(&Component) -> usize, skip: usize, pad: usize, max: usize| {
+        let (mut a, mut b): (Vec<usize>, Vec<usize>) = letters.iter().map(|c| (lo(c), hi(c))).unzip();
+        a.sort_unstable();
+        b.sort_unstable();
+        // Đi từ khối chữ ra ngoài: còn liền mạch thì lấy, cách một quãng xa thì là vệt lạc ở gáy sách hay mép bàn.
+        let far = letter * 7;
+        let (mut i, mut j) = (skip, b.len() - 1 - skip);
+        while i > 0 && a[i] - a[i - 1] < far {
+            i -= 1;
+        }
+        while j + 1 < b.len() && b[j + 1] - b[j] < far {
+            j += 1;
+        }
+        (a[i].saturating_sub(pad), (b[j] + pad).min(max))
+    };
+    // Số trang đứng một mình trên cùng nên chiều dọc không được bỏ sót chữ nào.
+    let (x0, x1) = span(&|c| c.x0, &|c| c.x1, letters.len() / 150, letter * 2, w);
+    let (y0, y1) = span(&|c| c.y0, &|c| c.y1, 0, letter * 2, h);
+    // Lấy trọn hình minh hoạ: ảnh in kín mảng thì rộng hơn dòng chữ cũng lấy; nét mảnh (trục, đường cong của đồ thị) thì
+    // phải nằm trong bề ngang của chữ, vì vệt gáy sách và mép giấy cũng là nét mảnh.
+    let (left, right) = (x0, x1);
+    let (mut x0, mut x1, mut y0, mut y1) = (x0, x1, y0, y1);
+    for c in pictures.iter().filter(|c| c.px.len() * 5 > c.w() * c.h() || c.x0 + letter > left && c.x1 < right + letter) {
+        (x0, y0) = (x0.min(c.x0.saturating_sub(letter)), y0.min(c.y0.saturating_sub(letter)));
+        (x1, y1) = (x1.max((c.x1 + letter).min(w)), y1.max((c.y1 + letter).min(h)));
+    }
+    ((x0, y0), (x1 - x0, y1 - y0))
+}
+
+fn cut(g: &Gray, off: (usize, usize), size: (usize, usize)) -> Gray {
+    Gray { w: size.0, h: size.1, d: (off.1..off.1 + size.1).flat_map(|y| g.d[y * g.w + off.0..y * g.w + off.0 + size.0].iter().copied()).collect() }
+}
+
+/// Kéo giãn ngang: cột `u` lấy từ cột `xs[u]`.
+fn stretch(g: &Gray, xs: &[f32]) -> Gray {
+    let mut d = vec![1.0f32; xs.len() * g.h];
+    d.par_chunks_mut(xs.len()).enumerate().for_each(|(y, row)| {
+        for (o, x) in row.iter_mut().zip(xs) {
+            *o = g.sample(*x, y as f32);
+        }
+    });
+    Gray { w: xs.len(), h: g.h, d }
 }
 
 /// Chiều cao phổ biến nhất của các mảng chữ: chữ thường không dấu (n, a, u, e...) ở trang văn bản,
@@ -197,7 +285,7 @@ fn median(v: &mut [f32]) -> f32 {
 
 /// Gần gáy sách giấy cong đi nên chữ bị bóp hẹp. Bề ngang trung bình của chữ in vốn đều nhau
 /// trên cả trang, nên đo theo từng cột rồi kéo giãn cho bằng nhau.
-fn even_width(img: Gray, letter: usize) -> (Gray, f32) {
+fn even_width(img: Gray, letter: usize) -> (Gray, f32, Vec<f32>) {
     const N: usize = 14;
     let cs = components(&img, 0.72);
     // Chỉ so các chữ cùng chiều cao: chữ hoa rộng hơn chữ thường nên trộn vào sẽ đo sai.
@@ -210,7 +298,7 @@ fn even_width(img: Gray, letter: usize) -> (Gray, f32) {
     if good.len() < 60 {
         let mut a: Vec<f32> = good.iter().map(|g| g.1 / ch).collect();
         let m = if a.is_empty() { 0.9 } else { median(&mut a) };
-        return (img, m);
+        return (img, m, Vec::new());
     }
     // Khớp log(bề ngang) bằng đường cong bậc 2 theo x, bền với chữ dính hoặc chữ hẹp như i, l.
     let pts: Vec<(Vec<f64>, f64, f64)> = (0..N)
@@ -229,7 +317,7 @@ fn even_width(img: Gray, letter: usize) -> (Gray, f32) {
     let mut all: Vec<f32> = good.iter().map(|g| g.1).collect();
     let mid = median(&mut all);
     let fit = if pts.len() >= 6 { crate::mosaic::robust_fit(&pts, &[0.0, 2e-3, 6e-3], 0.10) } else { None };
-    let Some(f) = fit else { return (img, mid / ch) };
+    let Some(f) = fit else { return (img, mid / ch, Vec::new()) };
     let (lo, hi) = pts.iter().fold((1.0f64, -1.0f64), |a, p| (a.0.min(p.0[1]), a.1.max(p.0[1])));
     let gain = |u: f64| {
         let x = (u * 2.0 - 1.0).clamp(lo, hi);
@@ -248,17 +336,11 @@ fn even_width(img: Gray, letter: usize) -> (Gray, f32) {
         }
         xs.push((i as f64 + (u as f64 - cum[i]) / (cum[i + 1] - cum[i])) as f32);
     }
-    let mut d = vec![1.0f32; nw * img.h];
-    d.par_chunks_mut(nw).enumerate().for_each(|(y, row)| {
-        for (o, x) in row.iter_mut().zip(&xs) {
-            *o = img.sample(*x, y as f32);
-        }
-    });
-    (Gray { w: nw, h: img.h, d }, mid / ch)
+    (stretch(&img, &xs), mid / ch, xs)
 }
 
 /// Tìm rồi xoá các dãy chấm: bộ đọc chữ hay bị chúng làm rối, còn app thì cần biết chúng nằm đâu.
-fn take_leaders(img: &mut Gray, letter: usize) -> Vec<Leader> {
+fn take_leaders(img: &mut Gray, full: &mut Gray, letter: usize) -> Vec<Leader> {
     let l = letter as f32;
     let mut dots: Vec<Component> =
         components(img, 0.80).into_iter().filter(|c| (c.h() as f32) < 0.42 * l).collect();
@@ -277,6 +359,17 @@ fn take_leaders(img: &mut Gray, letter: usize) -> Vec<Leader> {
             None => chains.push(vec![i]),
         }
     }
+    // Dãy chấm thật thì giữa các chấm trống trơn; chấm trong "2.5.5.3." thì xen giữa là chữ số.
+    let blocked = |c: &[usize]| {
+        let gap = |w: &[usize]| {
+            let (p, q) = (&dots[w[0]], &dots[w[1]]);
+            let y = p.y1 as f32;
+            let rows = (y - 0.9 * l).max(0.0) as usize..(y - 0.35 * l).max(0.0) as usize;
+            rows.into_iter().any(|r| (p.x1 + 2..q.x0.saturating_sub(1).min(img.w)).any(|x| img.at(x, r) < 0.5))
+        };
+        c.windows(2).filter(|w| gap(w)).count() * 3 > c.len() - 1
+    };
+    chains.retain(|c| !blocked(c));
     let mut out: Vec<Leader> = Vec::new();
     // Dãy dài trước, để các mẩu 2-4 chấm rời ra được nhập vào dãy bên cạnh.
     chains.sort_by_key(|c| std::cmp::Reverse(c.len()));
@@ -308,6 +401,10 @@ fn take_leaders(img: &mut Gray, letter: usize) -> Vec<Leader> {
             for y in d.y0.saturating_sub(3)..=(d.y1 + 3).min(img.h - 1) {
                 for x in d.x0.saturating_sub(2)..=(d.x1 + 2).min(img.w - 1) {
                     img.d[y * img.w + x] = 1.0;
+                    // Gạch dài đứng lẻ có thể là dấu "=" hay dấu trừ: bản đầy đủ chỉ bỏ dãy chấm thật.
+                    if c.len() >= 5 && d.w() as f32 <= 0.6 * l {
+                        full.d[y * img.w + x] = 1.0;
+                    }
                 }
             }
         }
@@ -318,6 +415,38 @@ fn take_leaders(img: &mut Gray, letter: usize) -> Vec<Leader> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_are_dropped_for_the_reader_but_kept_for_the_model() {
+        // Chữ xếp thành dòng, một gạch phân số ở giữa, vệt gáy sách dọc mép trái.
+        let (w, h) = (900, 700);
+        let mut g = Gray::new(w, h, 1.0);
+        let mut ink = |x0: usize, y0: usize, a: usize, b: usize| (y0..y0 + b).for_each(|y| g.d[y * w + x0..y * w + x0 + a].fill(0.05));
+        for r in 0..9 {
+            (0..18).for_each(|i| ink(220 + i * 32, 60 + r * 64, 20, 24));
+        }
+        ink(400, 100, 320, 5);
+        ink(60, 0, 14, h);
+        let c = clean(&g);
+        let u = |x: usize| if c.columns.is_empty() { x - c.off.0 } else { c.columns.iter().position(|v| *v as usize >= x - c.off.0).unwrap() };
+        assert!(c.off.0 > 100, "gáy sách phải bị cắt: {:?}", c.off);
+        assert!(c.img.at(u(520), 102 - c.off.1) > 0.9 && c.full.at(u(520), 102 - c.off.1) < 0.3);
+        assert!(c.full.at(u(230), 70 - c.off.1) < 0.3);
+    }
+
+    #[test]
+    fn a_deep_section_number_keeps_its_dots() {
+        // "2.5.5.3.1. Đ": năm chấm xen giữa các chữ số.
+        let mut g = Gray::new(500, 60, 1.0);
+        let mut ink = |x0: usize, y0: usize, w: usize, h: usize| (y0..y0 + h).for_each(|y| g.d[y * 500 + x0..y * 500 + x0 + w].fill(0.0));
+        for i in 0..5 {
+            ink(10 + i * 20, 20, 10, 20);
+            ink(23 + i * 20, 36, 4, 4);
+        }
+        let mut full = g.clone();
+        assert!(take_leaders(&mut g, &mut full, 20).is_empty());
+        assert!((0..5).all(|i| g.at(24 + i * 20, 37) < 0.5));
+    }
 
     #[test]
     fn dots_inside_a_section_number_are_not_leaders() {
@@ -336,7 +465,9 @@ mod tests {
         (0..30).for_each(|i| ink(100 + i * 12, 36, 4, 4));
         // Mẩu rời của chính dãy chấm thì vẫn phải gỡ.
         [490, 502].iter().for_each(|&x| ink(x, 36, 4, 4));
-        let l = take_leaders(&mut g, 20);
+        let mut full = g.clone();
+        let l = take_leaders(&mut g, &mut full, 20);
+        assert!(full.at(101, 37) > 0.5 && full.at(27, 37) < 0.5);
         assert_eq!(l.len(), 1);
         assert!(l[0].x0 > 95.0 && l[0].x1 > 500.0);
         assert!(mine.iter().all(|&x| g.at(x + 1, 37) < 0.5), "chấm trong số mục phải còn");

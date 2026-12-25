@@ -4,7 +4,7 @@
 //! `llama-server` là một tiến trình riêng, chỉ mở trong máy (127.0.0.1), sống đúng trong lúc đọc rồi tắt để trả
 //! lại bộ nhớ card đồ họa. App bị tắt ngang thì nó cũng tắt theo.
 use crate::ocr::Engine;
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::env::consts::EXE_SUFFIX;
 use std::io::{Cursor, Read, Write};
@@ -168,8 +168,9 @@ impl Reader {
             if r.call("GET", "/health", "", cancel, Duration::from_secs(5)).is_ok_and(|b| b.contains("\"ok\"")) {
                 return Ok(r);
             }
-            if t.elapsed() > Duration::from_secs(180) {
-                bail!("mô hình khởi động quá 3 phút");
+            // Tiến trình còn sống là còn đang nạp. Máy đang bận việc khác thì nạp lâu, mà bỏ cuộc thì cả cuốn đọc kém hẳn.
+            if t.elapsed() > Duration::from_secs(600) {
+                bail!("mô hình khởi động quá 10 phút");
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -192,24 +193,30 @@ impl Reader {
         self.ask(img, "OCR:", 200, 0.0, Duration::from_secs(60), cancel).map(|a| a.0)
     }
 
-    /// Đọc một trang, trả về HTML theo từng ký tự.
-    pub fn read(&self, img: &image::GrayImage, cancel: &AtomicBool) -> Result<Vec<Letter>> {
-        let mut last = anyhow!("không rõ");
-        // Mô hình đôi khi kẹt, viết lặp mãi một chỗ. Đọc lại với chút ngẫu nhiên thường thoát được.
-        for heat in [0.0, 0.3] {
-            let (l, whole) = self.ask(img, PROMPT, 7000, heat, Duration::from_secs(400), cancel)?;
-            if !whole {
-                last = anyhow!("trang quá dài hoặc mô hình viết lặp");
-            } else if looping(&l) {
-                last = anyhow!("mô hình viết lặp một chỗ");
-            } else {
-                return Ok(l);
+    /// Đọc một trang, trả về HTML theo từng ký tự, và liệu trang đã được đọc trọn chưa.
+    pub fn read(&self, img: &image::GrayImage, cancel: &AtomicBool) -> Result<(Vec<Letter>, bool)> {
+        // Mô hình đôi khi kẹt, viết lặp mãi một chỗ. Nhìn trang ở cỡ khác, hoặc thêm chút ngẫu nhiên, thường thoát được.
+        let small = |k: f32| image::imageops::thumbnail(img, (img.width() as f32 * k) as u32, (img.height() as f32 * k) as u32);
+        let mut best: Vec<Letter> = Vec::new();
+        for (size, heat) in [(1.0, 0.0), (0.86, 0.0), (1.0, 0.4)] {
+            let (l, whole) = match size {
+                1.0 => self.ask(img, PROMPT, 7000, heat, Duration::from_secs(400), cancel)?,
+                k => self.ask(&small(k), PROMPT, 7000, heat, Duration::from_secs(400), cancel)?,
+            };
+            if whole {
+                return Ok((l, true));
+            }
+            if l.len() > best.len() {
+                best = l;
             }
         }
-        Err(last)
+        // Cả ba lần đều kẹt: phần đọc được trước chỗ kẹt vẫn tốt hơn hẳn bộ đọc phụ.
+        anyhow::ensure!(best.len() > 200, "mô hình viết lặp một chỗ");
+        Ok((best, false))
     }
 
-    /// Đưa một ảnh kèm câu lệnh; trả về chữ và liệu mô hình đã viết xong hẳn chưa.
+    /// Đưa một ảnh kèm câu lệnh; trả về chữ và liệu mô hình đã viết xong hẳn chưa. Thấy nó bắt đầu viết lặp thì ngắt
+    /// ngay và bỏ phần lặp.
     fn ask(&self, img: &image::GrayImage, prompt: &str, most: u32, heat: f32, limit: Duration, cancel: &AtomicBool) -> Result<(Vec<Letter>, bool)> {
         let mut png = Vec::new();
         img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)?;
@@ -218,21 +225,40 @@ impl Reader {
                 {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", base64(&png))}},
                 {"type": "text", "text": prompt},
             ]}],
-            "max_tokens": most, "temperature": heat, "top_p": 0.1, "seed": 1,
+            "max_tokens": most, "temperature": heat, "top_p": if heat > 0.0 { 0.9 } else { 0.1 }, "seed": 1, "stream": true,
             "logprobs": true, "top_logprobs": 1,
             "chat_template_kwargs": {"enable_thinking": false},
         });
-        let answer = self.call("POST", "/v1/chat/completions", &body.to_string(), cancel, limit)?;
-        let v: Value = serde_json::from_str(&answer).context("mô hình trả lời sai định dạng")?;
-        let c = &v["choices"][0];
-        if c.is_null() {
-            bail!("mô hình báo lỗi: {}", v["error"]["message"].as_str().unwrap_or("không rõ"));
+        let mut out = Writing::default();
+        let mut web = Chunks::default();
+        let mut stop = false;
+        self.send("POST", "/v1/chat/completions", &body.to_string(), cancel, limit, &mut |new| {
+            web.feed(new);
+            while let Some(line) = web.line() {
+                stop |= out.event(&line)?;
+            }
+            Ok(stop)
+        })?;
+        anyhow::ensure!(!out.bytes.is_empty() || out.finish.is_some(), "mô hình không trả lời: {}", web.rest().chars().take(200).collect::<String>());
+        let (mut l, looped) = (letters(&out.bytes), out.looped);
+        if let Some(n) = looped {
+            l.truncate(l.len().saturating_sub(n));
         }
-        Ok((letters(c), c["finish_reason"] == "stop"))
+        Ok((l, looped.is_none() && out.finish.as_deref() == Some("stop")))
     }
 
     /// Một lượt hỏi đáp HTTP với tiến trình của chính mình.
     fn call(&self, how: &str, path: &str, body: &str, cancel: &AtomicBool, limit: Duration) -> Result<String> {
+        let mut raw = Vec::new();
+        self.send(how, path, body, cancel, limit, &mut |new| {
+            raw.extend_from_slice(new);
+            Ok(false)
+        })?;
+        http_body(&raw)
+    }
+
+    /// Gửi câu hỏi rồi đưa từng khúc trả lời cho `each`; nó trả về `true` thì thôi không nghe nữa.
+    fn send(&self, how: &str, path: &str, body: &str, cancel: &AtomicBool, limit: Duration, each: &mut dyn FnMut(&[u8]) -> Result<bool>) -> Result<()> {
         let mut s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_secs(2))?;
         write!(
             s,
@@ -243,11 +269,15 @@ impl Reader {
         s.write_all(body.as_bytes())?;
         s.set_read_timeout(Some(Duration::from_millis(300)))?;
         let limit = if self.slow { limit * 10 } else { limit };
-        let (mut raw, mut buf, t) = (Vec::new(), vec![0u8; 1 << 16], Instant::now());
+        let (mut buf, t) = (vec![0u8; 1 << 16], Instant::now());
         loop {
             match s.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => raw.extend_from_slice(&buf[..n]),
+                Ok(0) => return Ok(()),
+                Ok(n) => {
+                    if each(&buf[..n])? {
+                        return Ok(());
+                    }
+                }
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
                 Err(e) => return Err(e).context("mất liên lạc với mô hình"),
             }
@@ -258,7 +288,91 @@ impl Reader {
                 bail!("mô hình đọc quá lâu");
             }
         }
-        http_body(&raw)
+    }
+}
+
+/// Gỡ lớp vỏ HTTP của câu trả lời đang tới dần, thành từng dòng.
+#[derive(Default)]
+struct Chunks {
+    raw: Vec<u8>,
+    body: Vec<u8>,
+    /// Đã qua phần đầu chưa, và thân có gửi thành khúc không.
+    open: Option<bool>,
+}
+
+impl Chunks {
+    fn feed(&mut self, new: &[u8]) {
+        self.raw.extend_from_slice(new);
+        if self.open.is_none() {
+            let Some(cut) = self.raw.windows(4).position(|w| w == b"\r\n\r\n") else { return };
+            self.open = Some(String::from_utf8_lossy(&self.raw[..cut]).to_lowercase().contains("transfer-encoding: chunked"));
+            self.raw.drain(..cut + 4);
+        }
+        if self.open == Some(false) {
+            self.body.append(&mut self.raw);
+            return;
+        }
+        while let Some(i) = self.raw.windows(2).position(|w| w == b"\r\n") {
+            let size = std::str::from_utf8(&self.raw[..i]).ok().and_then(|s| usize::from_str_radix(s.split(';').next()?.trim(), 16).ok()).unwrap_or(0);
+            if size == 0 || self.raw.len() < i + 4 + size {
+                break;
+            }
+            self.body.extend_from_slice(&self.raw[i + 2..i + 2 + size]);
+            self.raw.drain(..i + 4 + size);
+        }
+    }
+
+    fn line(&mut self) -> Option<String> {
+        let i = self.body.iter().position(|b| *b == b'\n')?;
+        let l: Vec<u8> = self.body.drain(..=i).collect();
+        Some(String::from_utf8_lossy(&l).trim().to_string())
+    }
+
+    fn rest(&self) -> String {
+        String::from_utf8_lossy(if self.body.is_empty() { &self.raw } else { &self.body }).into_owned()
+    }
+}
+
+/// Phần mô hình đã viết tới lúc này.
+#[derive(Default)]
+struct Writing {
+    /// Từng byte kèm mức tự tin của mảnh chữ chứa nó.
+    bytes: Vec<(u8, f32)>,
+    finish: Option<String>,
+    since: usize,
+    /// Số ký tự ở cuối chỉ là viết lặp.
+    looped: Option<usize>,
+}
+
+impl Writing {
+    /// Nhận một dòng của câu trả lời; `true` là không cần nghe tiếp.
+    fn event(&mut self, line: &str) -> Result<bool> {
+        let data = line.strip_prefix("data:").unwrap_or(line).trim();
+        if !data.starts_with('{') {
+            return Ok(false);
+        }
+        let v: Value = serde_json::from_str(data).context("mô hình trả lời sai định dạng")?;
+        if let Some(e) = v["error"]["message"].as_str() {
+            bail!("mô hình báo lỗi: {e}");
+        }
+        let c = &v["choices"][0];
+        let before = self.bytes.len();
+        for t in c["logprobs"]["content"].as_array().into_iter().flatten() {
+            let p = t["logprob"].as_f64().unwrap_or(0.0).exp() as f32;
+            self.bytes.extend(t["bytes"].as_array().into_iter().flatten().filter_map(|b| Some((b.as_u64()? as u8, p))));
+        }
+        if self.bytes.len() == before {
+            self.bytes.extend(c["delta"]["content"].as_str().unwrap_or("").bytes().map(|b| (b, 1.0)));
+        }
+        if let Some(f) = c["finish_reason"].as_str() {
+            self.finish = Some(f.into());
+        }
+        // Soi chỗ lặp sau mỗi vài trăm chữ, không đợi tới khi hết giấy.
+        if self.bytes.len() > self.since + 240 || self.finish.is_some() {
+            self.since = self.bytes.len();
+            self.looped = looping(&letters(&self.bytes));
+        }
+        Ok(self.looped.is_some() || self.finish.is_some())
     }
 }
 
@@ -282,27 +396,65 @@ fn http_body(raw: &[u8]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// Ghép mức tự tin của từng mảnh chữ mô hình viết ra vào từng ký tự.
-fn letters(choice: &Value) -> Vec<Letter> {
-    let mut bytes: Vec<(u8, f32)> = Vec::new();
-    for t in choice["logprobs"]["content"].as_array().into_iter().flatten() {
-        let p = t["logprob"].as_f64().unwrap_or(0.0).exp() as f32;
-        bytes.extend(t["bytes"].as_array().into_iter().flatten().filter_map(|b| Some((b.as_u64()? as u8, p))));
-    }
+/// Ghép các byte thành chữ; chữ có dấu bị cắt đôi ở cuối thì đợi khúc sau.
+fn letters(bytes: &[(u8, f32)]) -> Vec<Letter> {
     let raw: Vec<u8> = bytes.iter().map(|b| b.0).collect();
-    match std::str::from_utf8(&raw) {
-        Ok(s) if !s.is_empty() => s.char_indices().map(|(i, c)| (c, bytes[i].1)).collect(),
-        _ => choice["message"]["content"].as_str().unwrap_or("").chars().map(|c| (c, 1.0)).collect(),
+    let (mut out, mut at) = (Vec::with_capacity(raw.len()), 0);
+    for part in raw.utf8_chunks() {
+        out.extend(part.valid().char_indices().map(|(i, c)| (c, bytes[at + i].1)));
+        at += part.valid().len() + part.invalid().len();
     }
+    out
 }
 
-/// Đoạn cuối lặp lại y hệt nhiều lần.
-fn looping(l: &[Letter]) -> bool {
+/// Mô hình có đang viết lặp không; có thì trả về số ký tự thừa ở cuối.
+fn looping(l: &[Letter]) -> Option<usize> {
     let s: Vec<char> = l.iter().map(|l| l.0).collect();
-    (1..=200).any(|n| {
-        let times = (600 / n).max(6);
-        s.len() > n * times && (0..n * (times - 1)).all(|i| s[s.len() - 1 - i] == s[s.len() - 1 - i - n])
-    })
+    // Bao nhiêu ký tự cuối lặp lại với chu kỳ `n`.
+    let run = |s: &[char], n: usize| (0..s.len().saturating_sub(n)).take_while(|i| s[s.len() - 1 - i] == s[s.len() - 1 - i - n]).count();
+    if let Some((n, r)) = (1..=200).map(|n| (n, run(&s, n))).find(|&(n, r)| r + n >= n * (600 / n).max(6)) {
+        // Giữ lại lần viết đầu tiên.
+        return Some(if s[s.len() - 1].is_whitespace() && n == 1 { r + n } else { r });
+    }
+    // Đếm mãi: "1, 2, 3, ... 1000". Mọi số coi như nhau; trong bảng thì các hàng giống khuôn nhau là chuyện thường.
+    let from = s.len().saturating_sub(1200);
+    let tail = &s[from..];
+    if !tail.contains(&'<') && tail.len() > 200 {
+        let mut same: Vec<char> = Vec::new();
+        for c in tail {
+            let c = if c.is_ascii_digit() { '0' } else { *c };
+            if !(c == '0' && same.last() == Some(&'0')) {
+                same.push(c);
+            }
+        }
+        if same.contains(&'0') && (2..=24).any(|n| run(&same, n) >= n * 40) {
+            let start = s.iter().rposition(|c| *c == '>').map_or(0, |i| i + 1);
+            // Chừa vài số đầu để người đọc biết chỗ đó là một dãy.
+            return Some(s.len() - (start + 60).min(s.len()));
+        }
+    }
+    // Cùng một câu viết đi viết lại, chỉ khác chỗ đứng trên trang.
+    let blocks: Vec<usize> = s.windows(6).enumerate().filter(|w| w.1 == ['<', '/', 'd', 'i', 'v', '>']).map(|w| w.0 + 6).collect();
+    if blocks.len() > 4 && blocks[blocks.len() - 1] + 240 > s.len() {
+        let text = |k: usize| {
+            let (mut out, mut inside) = (String::new(), false);
+            for c in &s[blocks[k - 1]..blocks[k]] {
+                match c {
+                    '<' => inside = true,
+                    '>' => inside = false,
+                    c if !inside && c.is_alphanumeric() => out.push(*c),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let last = text(blocks.len() - 1);
+        let n = (1..blocks.len()).rev().take_while(|&k| text(k) == last).count();
+        if n >= 4 && last.chars().count() >= 15 {
+            return Some(s.len() - blocks[blocks.len() - n]);
+        }
+    }
+    None
 }
 
 fn base64(b: &[u8]) -> String {
@@ -476,20 +628,47 @@ mod tests {
 
     #[test]
     fn confidence_follows_letters_split_across_pieces() {
-        // Chữ "đ" (2 byte) bị cắt làm hai mảnh.
-        let v = json!({"logprobs": {"content": [
-            {"bytes": [0xC4], "logprob": 0.0}, {"bytes": [0x91, 0x69], "logprob": -0.6931},
-        ]}, "message": {"content": "đi"}});
-        let l = letters(&v);
+        // Chữ "đ" (2 byte) bị cắt làm hai mảnh, tới trong hai lần khác nhau.
+        let mut w = Writing::default();
+        assert!(!w.event("data: {\"choices\":[{\"logprobs\":{\"content\":[{\"bytes\":[196],\"logprob\":0.0}]},\"finish_reason\":null}]}").unwrap());
+        assert!(letters(&w.bytes).is_empty());
+        w.event("data: {\"choices\":[{\"logprobs\":{\"content\":[{\"bytes\":[145,105],\"logprob\":-0.6931}]},\"finish_reason\":null}]}").unwrap();
+        assert!(w.event("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}").unwrap());
+        assert!(!w.event("data: [DONE]").unwrap() && w.event("{\"error\":{\"message\":\"hết bộ nhớ\"}}").is_err());
+        let l = letters(&w.bytes);
         assert_eq!(l.iter().map(|l| l.0).collect::<String>(), "đi");
         assert!((l[0].1 - 1.0).abs() < 1e-3 && (l[1].1 - 0.5).abs() < 1e-3);
     }
 
     #[test]
+    fn an_answer_arriving_in_pieces_is_put_back_together() {
+        let all = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\ndata: 1\n\r\nA\r\n\ndata: 23\n\r\n0\r\n\r\n";
+        for step in [1, 3, 7, 100] {
+            let (mut c, mut got) = (Chunks::default(), Vec::new());
+            for part in all.chunks(step) {
+                c.feed(part);
+                while let Some(l) = c.line() {
+                    got.push(l);
+                }
+            }
+            assert_eq!(got, ["data: 1", "", "data: 23"]);
+        }
+    }
+
+    #[test]
     fn notices_endless_repetition() {
         let l = |s: &str| s.chars().map(|c| (c, 1.0)).collect::<Vec<_>>();
-        assert!(looping(&l(&("Mở đầu ".to_string() + &"của các ".repeat(200)))));
-        assert!(!looping(&l(&"Bảng 4.1. Kết quả khảo sát độ đúng. Bảng 4.2. Điểm đục của dung dịch. ".repeat(3))));
-        assert!(!looping(&l("<td>1</td><td>1</td><td>1</td><td>1</td>")));
+        let keep = |s: &str| looping(&l(s)).map(|n| s.chars().take(s.chars().count() - n).collect::<String>());
+        assert_eq!(keep(&("Mở đầu ".to_string() + &"của các ".repeat(200))).unwrap().trim_end(), "Mở đầu của các");
+        assert_eq!(keep(&("Độ tan".to_string() + &" ".repeat(700))).unwrap(), "Độ tan");
+        let count: String = (1..300).map(|i| format!("{i}, ")).collect();
+        assert!(keep(&format!("<p>(n = {count}")).unwrap().starts_with("<p>(n = 1, 2, 3, "));
+        let block = |i: usize| format!("<div data-bbox=\"{i} 2 3 4\" data-label=\"Text\"><p>Độ tan của gliclazid ở 25°C.</p></div>\n");
+        assert_eq!(keep(&(block(1) + "<div><p>Khác</p></div>" + &(2..8).map(block).collect::<String>())).unwrap().matches("Độ tan").count(), 2);
+        assert!(keep(&"Bảng 4.1. Kết quả khảo sát độ đúng. Bảng 4.2. Điểm đục của dung dịch. ".repeat(3)).is_none());
+        // Bảng số liệu dài: các hàng cùng khuôn nhưng không phải viết lặp.
+        let rows: String = (1..60).map(|i| format!("<tr><td>{i}</td><td>0,{}</td><td>{},5</td></tr>\n", i * 7, i * 3)).collect();
+        assert!(keep(&rows).is_none());
+        assert!(keep(&"<td>Trung Quốc</td>\n".repeat(5)).is_none());
     }
 }

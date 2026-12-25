@@ -7,6 +7,33 @@ pub struct Rectified {
     pub img: Gray,
     /// Tỉ lệ phóng ngang so với dọc còn tuỳ chọn khi đọc chữ.
     pub slope_range: (f64, f64),
+    pub pose: Pose,
+}
+
+/// Mỗi điểm của trang đã nắn lấy từ đâu trên ảnh trước khi nắn; dùng để nắn lại bản màu y như vậy.
+pub struct Pose {
+    /// Hoành độ (trên ảnh thu nhỏ) của từng cột; rỗng nghĩa là không nắn gì.
+    xs: Vec<f64>,
+    maps: Vec<Map>,
+    shift: f64,
+    f: f64,
+    off: (usize, usize),
+}
+
+impl Pose {
+    fn row(maps: &[Map], shift: f64, x: f64, v: f64) -> f64 {
+        maps.iter().rev().fold(if maps.len() == 1 { v + shift } else { v }, |v, mp| mp.at(x, v))
+    }
+
+    pub fn at(&self, u: f64, v: f64) -> (f64, f64) {
+        let (u, v) = (u + self.off.0 as f64, v + self.off.1 as f64);
+        if self.xs.is_empty() {
+            return (u, v);
+        }
+        let i = (u.max(0.0) as usize).min(self.xs.len() - 2);
+        let x = self.xs[i] + (self.xs[i + 1] - self.xs[i]) * (u - i as f64);
+        (x / self.f, Pose::row(&self.maps, self.shift, x, v * self.f) / self.f)
+    }
 }
 
 /// Trường độ nghiêng dạng đa thức theo (x, y) đã chuẩn hoá.
@@ -222,7 +249,7 @@ pub fn rectify(m: &Gray) -> Rectified {
     let win = w / 6;
     let t = measure(&ink, win, w / 18, -0.9, 0.9, 0.025);
     let Some(s1) = fit(&t, wf, hf, 2, 3, 0.05) else {
-        return Rectified { img: m.clone(), slope_range: (0.0, 0.0) };
+        return Rectified { img: m.clone(), slope_range: (0.0, 0.0), pose: Pose { xs: Vec::new(), maps: Vec::new(), shift: 0.0, f: 1.0, off: (0, 0) } };
     };
     let range = t.iter().fold((f64::MAX, f64::MIN), |a, p| {
         let v = s1.at(p.0, p.1);
@@ -258,7 +285,7 @@ pub fn rectify(m: &Gray) -> Rectified {
         }
         maps.push(mp);
     }
-    let base = |x: f64, v: f64| sample_y(&maps, x, if maps.len() == 1 { v + shift0 } else { v });
+    let base = |x: f64, v: f64| Pose::row(&maps, shift0, x, v);
 
     // Bên xa máy ảnh bị co ngang theo bình phương độ co dọc: kéo giãn lại.
     let (v1, v2) = (hh as f64 * 0.2, hh as f64 * 0.8);
@@ -285,7 +312,8 @@ pub fn rectify(m: &Gray) -> Rectified {
         let x = xs[u];
         (x / f, base(x, v as f64 * f) / f)
     });
-    Rectified { img: crop(&img), slope_range: range }
+    let (img, off) = crop(&img);
+    Rectified { img, slope_range: range, pose: Pose { xs, maps, shift: shift0, f, off } }
 }
 
 fn remap(g: &Gray, w: usize, h: usize, y_of: impl Fn(f64, f64) -> f64 + Sync) -> Gray {
@@ -332,13 +360,13 @@ fn ink_extent(ink: &Gray, y_of: impl Fn(f64, f64) -> f64 + Sync, h: f64) -> (f64
     (a - 20.0, b + 20.0)
 }
 
-/// Bỏ lề trống.
-fn crop(g: &Gray) -> Gray {
+/// Bỏ lề trống. Trả về cả góc trên trái của phần giữ lại.
+fn crop(g: &Gray) -> (Gray, (usize, usize)) {
     let dark = |v: f32| if v < 0.6 { 1usize } else { 0 };
     let rows: Vec<usize> = (0..g.h).map(|y| g.d[y * g.w..(y + 1) * g.w].iter().map(|v| dark(*v)).sum()).collect();
     let cols: Vec<usize> = (0..g.w).map(|x| (0..g.h).step_by(2).map(|y| dark(g.at(x, y))).sum()).collect();
     let span = |v: &[usize]| Some((v.iter().position(|c| *c > 2)?, v.iter().rposition(|c| *c > 2)?));
-    let (Some((y0, y1)), Some((x0, x1))) = (span(&rows), span(&cols)) else { return g.clone() };
+    let (Some((y0, y1)), Some((x0, x1))) = (span(&rows), span(&cols)) else { return (g.clone(), (0, 0)) };
     let p = (g.w / 60).max(12);
     let (x0, y0) = (x0.saturating_sub(p), y0.saturating_sub(p));
     let (x1, y1) = ((x1 + p).min(g.w - 1), (y1 + p).min(g.h - 1));
@@ -347,5 +375,5 @@ fn crop(g: &Gray) -> Gray {
     for y in y0..=y1 {
         out.extend_from_slice(&g.d[y * g.w + x0..y * g.w + x0 + w]);
     }
-    Gray { w, h, d: out }
+    (Gray { w, h, d: out }, (x0, y0))
 }

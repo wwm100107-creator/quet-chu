@@ -3,7 +3,7 @@
 use eframe::egui::{self, Align as UiAlign, Color32, FontId, RichText, Sense, TextureHandle, Vec2};
 use quetchu::export::{self, Format, Options};
 use quetchu::grouping::{self, Analysis, Page, Sup, Why};
-use quetchu::layout::Align;
+use quetchu::layout::{Align, Body, Doubts, Para, Spot, Table};
 use quetchu::ocr::Engine;
 use quetchu::photo::{self, Photo};
 use quetchu::pipeline::{self, Lang, PageOut, Settings};
@@ -114,6 +114,8 @@ struct App {
     find: Option<(String, String)>,
     need: Option<Need>,
     logo: Option<TextureHandle>,
+    /// Hình minh hoạ của trang đang sửa: (lần đọc, trang, đoạn).
+    figures: HashMap<(u64, usize, usize), TextureHandle>,
     /// Đã xem cửa sổ có vừa màn hình chưa.
     fitted: bool,
 }
@@ -148,6 +150,7 @@ impl App {
             find: None,
             need: None,
             logo: None,
+            figures: HashMap::new(),
             fitted: false,
         };
         a.need = need(&cc.egui_ctx);
@@ -263,7 +266,12 @@ impl App {
                 self.para = None;
                 self.run_id += 1;
                 let n: usize = (0..self.results.len()).map(|i| self.doubts(i)).sum();
-                self.note = Some((format!("Đọc xong {} trang. {n} từ được tô vàng, nên xem lại trước khi xuất.", self.results.len()), false));
+                let gaps = pipeline::gaps(&self.results);
+                let mut t = format!("Đọc xong {} trang. {n} từ được tô vàng, nên xem lại trước khi xuất.", self.results.len());
+                if !gaps.is_empty() {
+                    t += &format!(" {}.", gaps.join(". "));
+                }
+                self.note = Some((t, !gaps.is_empty()));
             }
             Msg::Read(Err(e), _) => self.note = Some((format!("{e:#}"), true)),
             Msg::Fetched(r) => {
@@ -281,7 +289,7 @@ impl App {
 
     /// Số từ nghi sai còn lại trong trang; sửa hoặc xoá từ đó thì số giảm.
     fn doubts(&self, page: usize) -> usize {
-        self.results.get(page).map_or(0, |r| r.paras.iter().map(|p| suspicious(&p.text, &p.doubts)).sum())
+        self.results.get(page).map_or(0, |r| r.paras.iter().map(unsure).sum())
     }
 
     fn apply(&mut self, act: Act, ctx: &egui::Context) {
@@ -347,7 +355,7 @@ impl App {
 
     fn thumb(&mut self, i: usize, ctx: &egui::Context) -> (egui::TextureId, Vec2) {
         let t = self.thumbs.entry(i).or_insert_with(|| {
-            let im = image::imageops::thumbnail(&*self.photos[i].rgb, 180, 180 * self.photos[i].rgb.height() / self.photos[i].rgb.width().max(1));
+            let im = &self.photos[i].thumb;
             let c = egui::ColorImage::from_rgb([im.width() as usize, im.height() as usize], im.as_raw());
             ctx.load_texture(format!("thumb{i}"), c, egui::TextureOptions::LINEAR)
         });
@@ -404,7 +412,7 @@ impl App {
                     })
                     .response
                     .labelled_by(label);
-                ui.checkbox(&mut self.set.keep_lines, "Giữ chỗ xuống dòng").on_hover_text("Bật: giữ từng dòng như trên giấy.\nTắt: nối các dòng thành đoạn văn.");
+                ui.checkbox(&mut self.set.keep_lines, "Giữ chỗ xuống dòng").on_hover_text("Tắt (nên dùng): nối các dòng thành đoạn văn liền mạch.\nBật: ngắt đúng từng dòng như trên giấy, nên câu trong Word sẽ bị gãy giữa chừng.");
                 ui.separator();
                 let go = egui::Button::new(RichText::new("Đọc chữ").color(Color32::WHITE).strong()).fill(ACCENT);
                 if ui.add_enabled(!self.pages.is_empty(), go).clicked() {
@@ -476,6 +484,9 @@ impl App {
                         if ui.add(egui::Label::new(RichText::new(format!("Trang {}", k + 1)).strong()).sense(Sense::click())).clicked() {
                             open = Some(k);
                         }
+                        if let Some(n) = self.results.get(k).and_then(|r| r.number.as_ref()).filter(|_| !self.stale) {
+                            ui.weak(format!("số in {n}"));
+                        }
                         let n = self.doubts(k);
                         if n > 0 {
                             ui.weak(format!("{n} từ cần xem"));
@@ -491,6 +502,7 @@ impl App {
                             let how = match sup.map(|s| s.why) {
                                 None => "Ảnh trang chính".to_string(),
                                 Some(Why::Matched(n)) => format!("Hình sup, khớp {n} điểm"),
+                                Some(Why::Zoomed(n)) => format!("Mảnh phóng to của ảnh trang chính, khớp {n} điểm"),
                                 Some(Why::Guessed) => "Hình sup, chỉ đoán theo thứ tự chụp".into(),
                                 Some(Why::Manual) => "Hình sup, bạn tự gán".into(),
                             };
@@ -579,7 +591,7 @@ impl App {
         let key = (if original { page.main } else { self.sel }, original, self.run_id);
         if self.preview.as_ref().is_none_or(|p| p.0 != key) {
             let img = if original {
-                let r = &self.photos[page.main].rgb;
+                let r = &self.photos[page.main].rgb().unwrap_or_else(|_| self.photos[page.main].thumb.clone());
                 let f = (2200.0 / r.width().max(r.height()) as f32).min(1.0);
                 let im = if f < 1.0 { image::imageops::thumbnail(&**r, (r.width() as f32 * f) as u32, (r.height() as f32 * f) as u32) } else { (**r).clone() };
                 egui::ColorImage::from_rgb([im.width() as usize, im.height() as usize], im.as_raw())
@@ -625,19 +637,28 @@ impl App {
             let cur = self.para.filter(|i| *i < n);
             ui.add_enabled_ui(cur.is_some(), |ui| {
                 let i = cur.unwrap_or(0);
-                if n > 0 {
+                let plain = |p: Option<&Para>| p.is_some_and(|p| matches!(p.body, Body::Text));
+                if plain(page.paras.get(i)) {
                     let p = &mut page.paras[i];
                     ui.selectable_value(&mut p.align, Align::Left, "Trái");
                     ui.selectable_value(&mut p.align, Align::Center, "Giữa");
                     ui.selectable_value(&mut p.align, Align::Right, "Phải");
                     ui.toggle_value(&mut p.bold, "Đậm");
+                    let names = ["Đoạn thường", "Tiêu đề chương", "Tiêu đề mục", "Tiêu đề mục nhỏ", "Tiêu đề mục con"];
+                    egui::ComboBox::from_id_salt("level").selected_text(names[p.level.min(4) as usize]).show_ui(ui, |ui| {
+                        for (k, n) in names.iter().enumerate() {
+                            ui.selectable_value(&mut p.level, k as u8, *n);
+                        }
+                    });
                     ui.separator();
                 }
-                if ui.add_enabled(i > 0, egui::Button::new("Nối lên trên")).clicked() {
+                let joinable = i > 0 && plain(page.paras.get(i)) && plain(page.paras.get(i - 1));
+                if ui.add_enabled(joinable, egui::Button::new("Nối lên trên")).clicked() {
                     let p = page.paras.remove(i);
                     let q = &mut page.paras[i - 1];
                     q.text = format!("{} {}", q.text.trim_end(), p.text.trim_start());
                     q.doubts.extend(p.doubts);
+                    q.math.extend(p.math);
                     q.span.1 = q.span.1.max(p.span.1);
                     self.para = Some(i - 1);
                 }
@@ -646,13 +667,13 @@ impl App {
                     self.para = None;
                 }
                 if ui.button("Đoạn này đúng rồi").on_hover_text("Bỏ hết đánh dấu nghi ngờ trong đoạn đang chọn").clicked() {
-                    page.paras[i].doubts.clear();
+                    page.paras[i].texts_mut().into_iter().for_each(|t| t.1.clear());
                 }
             });
             if left > 0 && ui.button(format!("Tới chỗ nghi ngờ tiếp ({left})")).clicked() {
                 let from = self.para.map_or(0, |i| i + 1);
                 let n = page.paras.len();
-                focus_to = (0..n).map(|k| (from + k) % n).find(|&i| suspicious(&page.paras[i].text, &page.paras[i].doubts) > 0);
+                focus_to = (0..n).map(|k| (from + k) % n).find(|&i| unsure(&page.paras[i]) > 0);
             }
         });
         for w in &page.warnings {
@@ -668,13 +689,41 @@ impl App {
         ui.separator();
         egui::ScrollArea::vertical().id_salt(("text", sel, self.run_id)).auto_shrink([false, false]).show(ui, |ui| {
             for (i, p) in page.paras.iter_mut().enumerate() {
+                if !matches!(p.body, Body::Text) {
+                    let mut frame = egui::Frame::new().inner_margin(6.0).corner_radius(4.0);
+                    if self.para == Some(i) {
+                        frame = frame.fill(ACCENT.gamma_multiply(0.10));
+                    }
+                    let picked = frame.show(ui, |ui| match &mut p.body {
+                        Body::Table(t) => {
+                            let r = table(ui, t, ("table", sel, self.run_id, i));
+                            if focus_to == Some(i) {
+                                ui.scroll_to_rect(ui.min_rect(), Some(UiAlign::Center));
+                            }
+                            r || focus_to == Some(i)
+                        }
+                        Body::Picture(im) => {
+                            let tex = self.figures.entry((self.run_id, sel, i)).or_insert_with(|| {
+                                let f = (1000.0 / im.width() as f32).min(1.0);
+                                let s = image::imageops::thumbnail(&**im, ((im.width() as f32 * f) as u32).max(1), ((im.height() as f32 * f) as u32).max(1));
+                                ui.ctx().load_texture("figure", egui::ColorImage::from_rgb([s.width() as usize, s.height() as usize], s.as_raw()), egui::TextureOptions::LINEAR)
+                            });
+                            let sz = tex.resolution_vec2();
+                            let w = ui.available_width().min(sz.x).min(420.0 * sz.x / sz.y);
+                            let r = ui.vertical_centered(|ui| ui.add(egui::Image::new((tex.id(), sz * (w / sz.x))).alt_text("Hình minh hoạ cắt từ trang").sense(Sense::click())));
+                            r.inner.on_hover_text("Hình cắt từ ảnh, sẽ có trong file Word và PDF.\nKhông cần thì chọn rồi bấm Xoá đoạn.").clicked()
+                        }
+                        Body::Text => false,
+                    }).inner;
+                    if picked && self.para != Some(i) {
+                        self.para = Some(i);
+                        self.jump = true;
+                    }
+                    continue;
+                }
                 let doubts = &p.doubts;
-                let bold = p.bold;
-                let halign = match p.align {
-                    Align::Left => UiAlign::LEFT,
-                    Align::Center => UiAlign::Center,
-                    Align::Right => UiAlign::RIGHT,
-                };
+                let bold = p.bold || p.level > 0;
+                let halign = side(p.align);
                 let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
                     let mut j = highlight(ui, b.as_str(), doubts, bold);
                     j.wrap.max_width = wrap;
@@ -717,9 +766,9 @@ impl App {
                 ui.text_edit_singleline(&mut b).labelled_by(l);
                 ui.end_row();
             });
-            let n: usize = if a.is_empty() { 0 } else { self.results.iter().flat_map(|r| &r.paras).map(|p| p.text.matches(a.as_str()).count()).sum() };
+            let n: usize = if a.is_empty() { 0 } else { self.results.iter().flat_map(|r| &r.paras).flat_map(Para::texts).map(|t| t.0.matches(a.as_str()).count()).sum() };
             if ui.add_enabled(n > 0, egui::Button::new(format!("Thay tất cả ({n} chỗ)"))).clicked() {
-                self.results.iter_mut().flat_map(|r| &mut r.paras).for_each(|p| p.text = p.text.replace(a.as_str(), &b));
+                self.results.iter_mut().flat_map(|r| &mut r.paras).flat_map(Para::texts_mut).for_each(|t| *t.0 = t.0.replace(a.as_str(), &b));
                 self.note = Some((format!("Đã thay {n} chỗ"), false));
             }
         });
@@ -801,6 +850,63 @@ fn need(ctx: &egui::Context) -> Option<Need> {
         cx.request_repaint();
     });
     Some(Need { size, place, fit, open: true })
+}
+
+fn side(a: Align) -> UiAlign {
+    match a {
+        Align::Left => UiAlign::LEFT,
+        Align::Center => UiAlign::Center,
+        Align::Right => UiAlign::RIGHT,
+    }
+}
+
+/// Bảng sửa được từng ô. Trả về `true` khi con trỏ đang ở trong bảng.
+fn table(ui: &mut egui::Ui, t: &mut Table, id: (&str, usize, u64, usize)) -> bool {
+    let grid = t.grid();
+    let n = grid.first().map_or(1, Vec::len).max(1);
+    let gap = 3.0;
+    let w = ((ui.available_width() - gap * n as f32 - 6.0) / n as f32).max(52.0);
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    let mut inside = false;
+    egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+        for (y, row) in grid.iter().enumerate() {
+            ui.horizontal_top(|ui| {
+                let mut x = 0;
+                while x < row.len() {
+                    let span = |c: usize| c.clamp(1, row.len() - x);
+                    let (cell, cols) = match row[x] {
+                        Spot::Start(r, k) => (Some((r, k)), span(t.rows[r][k].cols)),
+                        Spot::Covered(r, k, true) => (None, span(t.rows[r][k].cols)),
+                        _ => (None, 1),
+                    };
+                    let wide = w * cols as f32 + gap * (cols - 1) as f32;
+                    egui::Frame::new().stroke(if cell.is_some() { line } else { egui::Stroke::NONE }).inner_margin(3.0).show(ui, |ui| {
+                        ui.set_width(wide - 6.0);
+                        let Some((r, k)) = cell else { return };
+                        let c = &mut t.rows[r][k];
+                        let (doubts, bold, halign): (&Doubts, _, _) = (&c.doubts, c.bold, side(c.align));
+                        let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
+                            let mut j = highlight(ui, b.as_str(), doubts, bold);
+                            j.sections.iter_mut().for_each(|s| (s.format.font_id.size, s.format.line_height) = (14.0, Some(19.0)));
+                            j.wrap.max_width = wrap;
+                            j.halign = halign;
+                            ui.fonts_mut(|f| f.layout_job(j))
+                        };
+                        let edit = egui::TextEdit::multiline(&mut c.text).id(egui::Id::unique((id, y, k))).desired_rows(1).desired_width(wide - 6.0).align(egui::Align2([halign, UiAlign::TOP])).margin(egui::Margin::ZERO).frame(egui::Frame::NONE).layouter(&mut lay);
+                        inside |= ui.add(edit).has_focus();
+                    });
+                    x += cols;
+                }
+            });
+        }
+    });
+    inside
+}
+
+/// Số từ còn bị nghi là sai trong một đoạn, một bảng.
+fn unsure(p: &Para) -> usize {
+    p.texts().into_iter().map(|(t, d)| suspicious(t, d)).sum()
 }
 
 /// Số từ trong đoạn còn bị nghi là sai.
@@ -899,7 +1005,7 @@ mod tests {
 
     fn wait(h: &mut Harness<'_, App>) {
         let t = std::time::Instant::now();
-        let most = if h.state().set.cpu { 1500 } else { 170 };
+        let most = std::env::var("QUETCHU_TEST_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(if h.state().set.cpu { 1500 } else { 170 });
         while h.state().job.is_some() {
             assert!(t.elapsed().as_secs() < most, "xử lý quá lâu");
             std::thread::sleep(std::time::Duration::from_millis(40));
@@ -912,6 +1018,49 @@ mod tests {
         if let Some(d) = std::env::var_os("QUETCHU_TEST_SHOTS") {
             h.render().unwrap().save(PathBuf::from(d).join(format!("{name}.png"))).unwrap();
         }
+    }
+
+    #[test]
+    fn tables_and_pictures_can_be_edited() {
+        let mut h = Harness::builder().with_size([1360.0, 860.0]).allow_missing_glyphs().build_eframe(|cc| App::new(cc, Vec::new()));
+        let cell = |t: &str, cols, rows, d: Doubts| quetchu::layout::Cell { text: t.into(), cols, rows, doubts: d, ..Default::default() };
+        let rows = vec![
+            vec![cell("Chất diện hoạt", 1, 2, vec![]), cell("Độ tan", 2, 1, vec![])],
+            vec![cell("RT", 1, 1, vec![]), cell("CPT", 1, 1, vec![])],
+            vec![cell("Tween 8O", 1, 1, vec![("8O".into(), 2)]), cell("0,41", 1, 1, vec![]), cell("9,04", 1, 1, vec![])],
+        ];
+        let paras = vec![
+            Para { text: "4.2.3. Độ tan của GLZ".into(), level: 3, ..Default::default() },
+            Para { body: Body::Table(Table { rows }), ..Default::default() },
+            Para { body: Body::Picture(image::RgbImage::from_pixel(300, 200, image::Rgb([90, 140, 200])).into()), ..Default::default() },
+        ];
+        let im = Arc::new(image::RgbImage::from_pixel(60, 90, image::Rgb([240; 3])));
+        let st = h.state_mut();
+        st.need = None;
+        st.photos = vec![Photo::from_memory("a.png", im)];
+        st.pages = vec![Page { main: 0, sups: Vec::new() }];
+        let page = PageOut { title: "a.png".into(), number: Some("35".into()), preview: Arc::new(image::GrayImage::from_pixel(60, 90, image::Luma([255]))), paras, warnings: vec![], mended: vec![], renumbered: vec![] };
+        st.results = vec![page];
+        h.run_steps(6);
+        assert_eq!(h.state().doubts(0), 1);
+        assert!(h.query_by_label("số in 35").is_some() && h.query_by_label("Hình minh hoạ cắt từ trang").is_some());
+        h.get_by_label_contains("Tới chỗ nghi ngờ tiếp").click();
+        h.run_steps(4);
+        assert_eq!(h.state().para, Some(1));
+        shot(&mut h, "bang-va-hinh");
+        h.state_mut().find = Some(("8O".into(), "80".into()));
+        h.run_steps(3);
+        h.get_by_label_contains("Thay tất cả (1 chỗ)").click();
+        h.run_steps(3);
+        let Body::Table(t) = &h.state().results[0].paras[1].body else { panic!() };
+        assert_eq!(t.rows[2][0].text, "Tween 80");
+        assert_eq!(h.state().doubts(0), 0);
+        h.state_mut().find = None;
+        h.get_by_label("Hình minh hoạ cắt từ trang").click();
+        h.run_steps(3);
+        h.get_by_label("Xoá đoạn").click();
+        h.run_steps(3);
+        assert_eq!(h.state().results[0].paras.len(), 2);
     }
 
     #[test]
@@ -992,11 +1141,63 @@ mod tests {
         let words = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
         let got = words(&h.state().results[0].paras.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" "));
         assert_eq!(got, words(include_str!("../tests/mau/dung.txt")));
+        assert_eq!(h.state().results[0].number.as_deref(), Some("1"));
         assert!(h.state().results[0].warnings.is_empty());
         h.state_mut().para = Some(2);
         h.state_mut().jump = true;
         h.run_steps(8);
         shot(&mut h, if cpu { "trang-mau-cpu" } else { "trang-mau" });
+    }
+
+    /// Cả một thư mục ảnh chụp màn hình phóng to dần: `QUETCHU_TEST_SERIES=<thư mục>`.
+    #[test]
+    fn zoomed_screenshots_become_whole_pages() {
+        let Some(dir) = std::env::var_os("QUETCHU_TEST_SERIES").map(PathBuf::from) else {
+            eprintln!("bỏ qua: chưa đặt QUETCHU_TEST_SERIES");
+            return;
+        };
+        let whole = photo::expand(&[dir.clone()]).iter().filter(|p| quetchu::series::letterbox(&photo::load(p).unwrap().rgb().unwrap()).is_some()).count();
+        let mut h = Harness::builder().with_size([1360.0, 860.0]).allow_missing_glyphs().wgpu().build_eframe(|cc| App::new(cc, Vec::new()));
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut().add(vec![dir], &ctx);
+        h.step();
+        wait(&mut h);
+        shot(&mut h, "loat-1-gom");
+        assert_eq!(h.state().pages.len(), whole);
+        assert!(h.state().pages.iter().all(|p| p.sups.iter().all(|s| matches!(s.why, Why::Zoomed(_)))));
+
+        // Dừng giữa chừng rồi đọc lại từ đầu.
+        h.get_by_label("Đọc chữ").click();
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        h.run_steps(2);
+        h.get_by_label("Dừng").click();
+        h.run_steps(2);
+        let t = std::time::Instant::now();
+        wait(&mut h);
+        assert!(t.elapsed().as_secs() < 60 && h.state().results.is_empty(), "dừng mất {:?}", t.elapsed());
+        h.get_by_label("Đọc chữ").click();
+        h.run_steps(2);
+        wait(&mut h);
+        assert_eq!(h.state().results.len(), whole);
+        for k in 0..whole {
+            h.state_mut().sel = k;
+            h.run_steps(4);
+            shot(&mut h, &format!("loat-2-trang-{:02}", k + 1));
+        }
+        // Người dùng tự gán lại một mảnh thì app vẫn tìm được chỗ của nó.
+        let s = h.state().pages[0].sups[0].photo;
+        h.state_mut().apply(Act::Move { photo: s, to: 1 }, &ctx);
+        h.state_mut().apply(Act::Move { photo: s, to: 0 }, &ctx);
+        let st = h.state_mut();
+        let (photos, mut pg) = (st.photos.clone(), st.pages.clone());
+        grouping::settle(&photos, &mut pg, &st.analysis.as_ref().unwrap().overlays);
+        assert!(pg[0].sups.iter().any(|x| x.photo == s && x.to_main.is_some()));
+        if let Some(d) = std::env::var_os("QUETCHU_TEST_SHOTS") {
+            let o = Options { mark: true, page_breaks: true };
+            [Format::Docx, Format::Pdf, Format::Txt].iter().for_each(|f| export::save(&PathBuf::from(&d).join(format!("loat.{}", f.ext())), *f, &h.state().results, o).unwrap());
+        }
     }
 
     #[test]

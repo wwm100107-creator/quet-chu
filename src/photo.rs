@@ -9,7 +9,12 @@ use std::sync::Arc;
 pub struct Photo {
     pub path: PathBuf,
     pub name: String,
-    pub rgb: Arc<RgbImage>,
+    /// Rộng, cao sau khi đã xoay đúng chiều.
+    pub size: (u32, u32),
+    /// Bản nhỏ để hiện trong danh sách.
+    pub thumb: Arc<RgbImage>,
+    /// Chỉ giữ khi ảnh không nằm trên đĩa. Vài trăm ảnh mà giữ hết trong RAM thì máy nào cũng cạn.
+    kept: Option<Arc<RgbImage>>,
     /// Giờ chụp trong EXIF, dạng "2026:12:24 17:44:30", nếu có.
     pub taken: Option<String>,
 }
@@ -32,13 +37,18 @@ pub fn expand(paths: &[PathBuf]) -> Vec<PathBuf> {
             out.push(p.clone());
         }
     }
-    out.sort_by(|a, b| natural(&name_of(a), &name_of(b)));
+    // Thả nhiều thư mục một lượt thì xong thư mục này mới tới thư mục kia.
+    out.sort_by(|a, b| natural(&folder_of(a), &folder_of(b)).then_with(|| natural(&name_of(a), &name_of(b))));
     out.dedup();
     out
 }
 
 fn name_of(p: &Path) -> String {
     p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn folder_of(p: &Path) -> String {
+    p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// So tên có số theo giá trị số: "trang2" đứng trước "trang10".
@@ -76,7 +86,35 @@ pub fn natural(a: &str, b: &str) -> Ordering {
     }
 }
 
+impl Photo {
+    /// Ảnh không có trên đĩa, giữ trong RAM.
+    pub fn from_memory(name: &str, rgb: Arc<RgbImage>) -> Photo {
+        Photo { path: name.into(), name: name.into(), size: rgb.dimensions(), thumb: thumb(&rgb), kept: Some(rgb), taken: None }
+    }
+
+    /// Đọc ảnh đầy đủ. File vừa bị xoá hay đổi thì báo lỗi, không lặng lẽ thay bằng ảnh khác.
+    pub fn rgb(&self) -> Result<Arc<RgbImage>> {
+        if let Some(k) = &self.kept {
+            return Ok(k.clone());
+        }
+        let (im, _) = open(&self.path)?;
+        anyhow::ensure!(im.dimensions() == self.size, "Ảnh {} đã bị thay đổi, hãy thêm lại", self.name);
+        Ok(Arc::new(im))
+    }
+}
+
+fn thumb(im: &RgbImage) -> Arc<RgbImage> {
+    let (w, h) = im.dimensions();
+    let f = (180.0 / w.max(1) as f32).min(1.0);
+    Arc::new(image::imageops::thumbnail(im, ((w as f32 * f) as u32).max(1), ((h as f32 * f) as u32).max(1)))
+}
+
 pub fn load(path: &Path) -> Result<Photo> {
+    let (im, taken) = open(path)?;
+    Ok(Photo { path: path.to_path_buf(), name: name_of(path), size: im.dimensions(), thumb: thumb(&im), kept: None, taken })
+}
+
+fn open(path: &Path) -> Result<(RgbImage, Option<String>)> {
     let bytes = std::fs::read(path).with_context(|| format!("Không mở được {}", path.display()))?;
     let im = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()?
@@ -101,14 +139,14 @@ pub fn load(path: &Path) -> Result<Photo> {
         8 => im.rotate270(),
         _ => im,
     };
-    Ok(Photo { path: path.to_path_buf(), name: name_of(path), rgb: Arc::new(im.to_rgb8()), taken })
+    Ok((im.to_rgb8(), taken))
 }
 
 /// Thứ tự chụp: giờ EXIF khi mọi ảnh đều có, nếu không thì theo tên file.
 pub fn sort_by_capture(photos: &mut [Photo]) {
     let all = photos.iter().all(|p| p.taken.is_some());
     photos.sort_by(|a, b| {
-        let t = if all { a.taken.cmp(&b.taken) } else { Ordering::Equal };
+        let t = if all { a.taken.cmp(&b.taken) } else { natural(&folder_of(&a.path), &folder_of(&b.path)) };
         t.then_with(|| natural(&a.name, &b.name))
     });
 }

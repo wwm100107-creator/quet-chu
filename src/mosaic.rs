@@ -15,8 +15,8 @@ pub struct Source {
 pub struct Mosaic {
     /// Ảnh xám đã san đều ánh sáng, nền giấy = 1.
     pub ink: Gray,
-    /// Số ảnh thực sự được dùng.
-    pub used: usize,
+    /// Khung ghép to gấp mấy lần ảnh trang chính.
+    pub zoom: f64,
 }
 
 /// Giá trị "giấy nhưng bị nút bấm che".
@@ -68,8 +68,12 @@ pub fn flatten(g: &Gray) -> Gray {
 }
 
 /// Phần không phải giấy và dính vào mép ảnh là nền; con dấu, hình màu nằm trong trang thì giữ lại.
-fn paper_region(im: &RgbImage) -> Gray {
-    let m = paper_mask(im);
+pub fn paper_region(im: &RgbImage) -> Gray {
+    paper_from(paper_mask(im))
+}
+
+/// Như trên, với bản đồ giấy có sẵn.
+pub fn paper_from(m: Gray) -> Gray {
     let (w, h) = (m.w, m.h);
     let mut out = vec![1.0f32; w * h];
     let mut st: Vec<usize> = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1])).collect();
@@ -292,7 +296,7 @@ pub fn build(sources: &[Source], max_zoom: f64) -> Mosaic {
             guide = placed.clone().map(|g| (g, cover.clone()));
         }
     }
-    Mosaic { ink: placed.unwrap_or(Gray::new(w, h, 1.0)), used: order.len() }
+    Mosaic { ink: placed.unwrap_or(Gray::new(w, h, 1.0)), zoom }
 }
 
 /// Những ô mà hình sup không khớp với trang chính.

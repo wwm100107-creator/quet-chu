@@ -1,11 +1,18 @@
 Biến ảnh chụp trang sách thành Word, PDF hoặc văn bản, chạy ngay trên máy.
 
-**Sửa trong 1.1.1:** khi mô hình soi chữ bị khựng hơn một phút, các bản trước bỏ qua vài dòng mà không báo,
-nên có thể sót từ sai. Giờ app đọc lại các dòng đó, tự mở lại mô hình nếu nó tắt, và ghi rõ nếu vẫn còn dòng chưa soi.
+**Mới trong 1.2.0**
 
-**Mới trong 1.1.0:** ô **Đọc bằng CPU (chậm)** cạnh nút Đọc chữ (dòng lệnh: `--cpu`). Máy không có card đồ họa đủ mạnh
-giờ cũng dùng được hai mô hình đọc chữ thay vì chỉ bộ đọc phụ. Đang dùng bản cũ thì không phải tải lại mô hình,
-xem cách giữ ở cuối trang.
+- **Gom ảnh đúng hơn hẳn với ảnh chụp màn hình phóng to dần.** Bản cũ hay gộp nhiều trang làm một, nên mất trang, lẫn chữ,
+  sai số trong bảng. Thử trên 1.652 ảnh của 71 trang: đúng cả 71 trang. App còn dựng lại tấm ảnh gốc từ các mảnh và tự
+  bỏ nút, thanh vuốt của điện thoại.
+- **Word có bảng thật**, kể cả ô gộp, **hình minh hoạ** cắt từ trang, **công thức sửa được** và tiêu đề Heading 1 tới 4.
+- **Ít sai chính tả hơn:** app đối chiếu cả tài liệu để sửa các cặp hay nhầm như "diện hoạt / điện hoạt",
+  "cân / cần". Số chỗ tô vàng cũng ít đi nhiều.
+- Mô hình viết lặp thì app ngắt ngay và cho đọc lại.
+- Số trang in được lấy ra khỏi phần chữ, và dùng để báo khi có vẻ thiếu trang hay sai thứ tự.
+- Máy bận thì app chờ mô hình nạp tới 10 phút, không bỏ cuộc sau 3 phút như trước.
+
+Còn thiếu: chữ nghiêng, và chữ đậm nằm giữa câu, chưa được giữ.
 
 | Máy | File |
 |---|---|

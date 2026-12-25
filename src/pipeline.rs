@@ -9,7 +9,9 @@ use crate::markup;
 use crate::ocr::{Engine, Mode, Word};
 use crate::photo::Photo;
 use crate::chandra::{self, Letter};
+use crate::series::{self, Pan, Shot};
 use crate::{contents, fuse, marks, rectify, store, vote};
+use rayon::prelude::*;
 use anyhow::{Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -38,6 +40,8 @@ pub struct PageOut {
     pub preview: Arc<image::GrayImage>,
     pub paras: Vec<Para>,
     pub warnings: Vec<String>,
+    /// Số trang in trên giấy.
+    pub number: Option<String>,
     /// Những từ app đã tự sửa dấu sau khi soi lại ảnh: (đọc ra, sửa thành).
     pub mended: Vec<(String, String)>,
     /// Những số mục, số trang trong mục lục app đã sửa theo thứ tự.
@@ -67,6 +71,8 @@ fn guide(s: &Settings) -> bool {
 struct Sheet {
     title: String,
     img: Arc<Gray>,
+    /// Bản màu của trang, JPEG, cùng tỉ lệ với `preview`.
+    photo: Vec<u8>,
     /// Trang ở tỉ lệ tự nhiên: để người dùng xem và để mô hình đọc.
     preview: Arc<image::GrayImage>,
     leaders: Vec<Leader>,
@@ -78,16 +84,55 @@ struct Sheet {
     warnings: Vec<String>,
 }
 
+/// Bản màu để cắt hình minh hoạ to gấp chừng này lần bản xem trước.
+pub const DETAIL: f32 = 1.4;
+/// Chữ cao hơn mức này thì thu trang lại: không đọc được thêm gì mà tốn RAM, khoá luận vài chục trang là cạn.
+const TALL: f32 = 52.0;
+
 fn sheet(sources: &[Source], page: usize, title: String, extra: bool) -> Sheet {
-    let m = mosaic::build(sources, 3.2);
-    let r = rectify::rectify(&m.ink);
-    drop(m);
-    let c = clean::clean(&r.img);
+    let exact: Option<Vec<Shot>> = sources.iter().map(|s| Some(Shot { rgb: s.rgb.clone(), overlay: s.overlay.clone(), pan: Pan::of(&s.to_main)? })).collect();
+    let (ink, color, zoom) = match exact.filter(|_| series::letterbox(&sources[0].rgb).is_some()) {
+        Some(shots) => {
+            let w = series::compose(&shots, 3.2);
+            (w.ink, Arc::new(w.color), 1.0)
+        }
+        None => {
+            let m = mosaic::build(sources, 3.2);
+            (m.ink, sources[0].rgb.clone(), m.zoom)
+        }
+    };
+    let r = rectify::rectify(&ink);
+    drop(ink);
+    let mut c = clean::clean(&r.img);
+    let from = (c.img.w, c.img.h);
+    let shrink = (TALL / c.letter as f32).min(1.0);
+    if shrink < 0.95 {
+        c.img = c.img.resize((c.img.w as f32 * shrink) as usize, (c.img.h as f32 * shrink) as usize);
+        c.letter = (c.letter as f32 * shrink).round() as usize;
+        c.leaders.iter_mut().for_each(|l| (l.x0, l.x1, l.y) = (l.x0 * shrink, l.x1 * shrink, l.y * shrink));
+    }
     // Trả chữ về tỉ lệ tự nhiên (trang chụp nghiêng bị bóp ngang).
     let natural = c.img.w as f32 * (0.9 / c.aspect).clamp(0.8, 2.2);
     let f = (1500.0 / natural).min(1.0);
-    let small = c.img.resize((natural * f) as usize, (c.img.h as f32 * f) as usize);
-    Sheet { title, preview: Arc::new(small.to_image()), img: Arc::new(c.img), leaders: c.leaders, letter: c.letter as f32, aspect: c.aspect, page, extra, warnings: Vec::new() }
+    let small = c.full.resize((natural * f) as usize, (from.1 as f32 * shrink * f) as usize);
+    // Bản màu nắn y hệt bản để đọc, giữ dạng nén: chỉ dùng tới khi trang có hình minh hoạ.
+    let (pw, ph) = ((small.w as f32 * DETAIL) as usize, (small.h as f32 * DETAIL) as usize);
+    let (kx, ky) = (from.0 as f64 / pw as f64, from.1 as f64 / ph as f64);
+    let mut flat = image::RgbImage::new(pw as u32, ph as u32);
+    flat.as_mut().par_chunks_mut(pw * 3).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.chunks_exact_mut(3).enumerate() {
+            let u = (x as f64 + 0.5) * kx - 0.5;
+            let u = if c.columns.is_empty() { u } else { c.columns[(u.max(0.0) as usize).min(c.columns.len() - 1)] as f64 };
+            let p = r.pose.at(u + c.off.0 as f64, (y as f64 + 0.5) * ky - 0.5 + c.off.1 as f64);
+            let p = ((p.0 + 0.5) / zoom - 0.5, (p.1 + 0.5) / zoom - 0.5);
+            let out = p.0 < 0.0 || p.1 < 0.0 || p.0 >= color.width() as f64 || p.1 >= color.height() as f64;
+            let v = if out { [255.0; 3] } else { series::pick(&color, p) };
+            (0..3).for_each(|n| o[n] = v[n] as u8);
+        }
+    });
+    let mut photo = Vec::new();
+    let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut photo, 92).encode_image(&flat);
+    Sheet { photo, title, preview: Arc::new(small.to_image()), img: Arc::new(c.img), leaders: c.leaders, letter: c.letter as f32, aspect: c.aspect, page, extra, warnings: Vec::new() }
 }
 
 /// "điện → diện (3), đề → để": gom các từ sửa giống nhau.
@@ -233,6 +278,160 @@ fn split(l: &[Letter], b: [f32; 4]) -> (Vec<vote::Token>, Vec<f32>) {
     (toks, sure)
 }
 
+/// Các hình đứng cạnh nhau trên một hàng thì cắt chung một tấm, để trong Word chúng vẫn cạnh nhau. Chỉ gộp trong một
+/// dãy hình liền nhau, không có chữ xen giữa.
+fn join_pictures(blocks: &mut Vec<markup::Block>) {
+    let mut i = 0;
+    while i < blocks.len() {
+        let n = blocks[i..].iter().take_while(|b| b.is_picture()).count();
+        if n < 2 {
+            i += 1;
+            continue;
+        }
+        let mut rows: Vec<markup::Block> = Vec::new();
+        for b in blocks.drain(i..i + n) {
+            let beside = |r: &markup::Block| {
+                let shared = r.bbox[3].min(b.bbox[3]) - r.bbox[1].max(b.bbox[1]);
+                shared > 0.5 * (r.bbox[3] - r.bbox[1]).min(b.bbox[3] - b.bbox[1])
+            };
+            match rows.iter_mut().find(|r| beside(r)) {
+                Some(r) => r.bbox = [r.bbox[0].min(b.bbox[0]), r.bbox[1].min(b.bbox[1]), r.bbox[2].max(b.bbox[2]), r.bbox[3].max(b.bbox[3])],
+                None => rows.push(b),
+            }
+        }
+        rows.sort_by(|a, b| a.bbox[1].total_cmp(&b.bbox[1]));
+        let k = rows.len();
+        blocks.splice(i..i, rows);
+        i += k;
+    }
+}
+
+/// Số trang in ở đầu hoặc cuối trang: lấy ra khỏi phần chữ, để nó không chen vào giữa câu.
+fn take_number(blocks: &mut Vec<markup::Block>) -> Option<String> {
+    let of = |b: &markup::Block| -> Option<String> {
+        let [l] = &b.lines[..] else { return None };
+        let [w] = &l.words[..] else { return None };
+        let t = w.text.trim_matches(['-', '–', '.', ' ']);
+        let good = l.slots.is_empty() && l.tail.is_empty() && !t.is_empty() && t.len() <= 6 && (t.chars().all(|c| c.is_ascii_digit()) || roman(t).is_some());
+        (good && (b.is_running() || b.bbox[3] < 0.08 || b.bbox[1] > 0.93)).then(|| t.to_string())
+    };
+    let i = (0..blocks.len()).find(|&i| of(&blocks[i]).is_some())?;
+    of(&blocks.remove(i))
+}
+
+fn roman(s: &str) -> Option<usize> {
+    let v: Vec<usize> = s.to_lowercase().chars().map(|c| Some(match c { 'i' => 1, 'v' => 5, 'x' => 10, 'l' => 50, 'c' => 100, _ => return None })).collect::<Option<_>>()?;
+    let n = (0..v.len()).fold(0i64, |n, i| if v.get(i + 1).is_some_and(|x| *x > v[i]) { n - v[i] as i64 } else { n + v[i] as i64 });
+    (n > 0).then_some(n as usize)
+}
+
+/// Các số trang đọc được: (trang thứ mấy, là số Ả Rập, giá trị).
+fn numbered(pages: &[PageOut]) -> Vec<(usize, bool, usize)> {
+    let one = |(i, p): (usize, &PageOut)| {
+        let t = p.number.as_deref()?;
+        Some((i, t.starts_with(|c: char| c.is_ascii_digit()), t.parse().ok().or_else(|| roman(t))?))
+    };
+    pages.iter().enumerate().filter_map(one).collect()
+}
+
+/// Số trang nằm sát mép ảnh hay bị cắt mất nửa nên đọc nhầm. Trang trước và trang sau đã khớp nhau thì suy ra được nó.
+fn mend_numbers(pages: &mut [PageOut]) {
+    let known = numbered(pages);
+    for w in known.windows(3) {
+        let ((i, a, m), (j, _, n), (k, b, o)) = (w[0], w[1], w[2]);
+        if a && b && o == m + (k - i) && n != m + (j - i) {
+            pages[j].number = Some((m + (j - i)).to_string());
+        }
+    }
+}
+
+/// Số in trên giấy của các trang liền nhau phải liền nhau. Chỗ nào không khớp thì có thể thiếu trang hoặc sai thứ tự.
+pub fn gaps(pages: &[PageOut]) -> Vec<String> {
+    let name = |i: usize| pages[i].number.clone().unwrap_or_default();
+    let mut out = Vec::new();
+    for w in numbered(pages).windows(2) {
+        let ((i, a, m), (j, b, n)) = (w[0], w[1]);
+        if a != b || n == m + (j - i) {
+            continue;
+        }
+        out.push(if n > m + (j - i) {
+            format!("Giữa trang in số {} và trang in số {} có thể thiếu {} trang", name(i), name(j), n - m - (j - i))
+        } else {
+            format!("Trang in số {} đứng sau trang in số {}: có thể sai thứ tự, trùng trang, hoặc đọc nhầm số trang", name(j), name(i))
+        });
+    }
+    out
+}
+
+/// Kéo nền giấy về trắng mà không đụng tới tông của ảnh in kín mảng: độ sáng của giấy đo ở những ô có giấy, ô nào toàn
+/// hình tối thì lấy theo các ô giấy xung quanh.
+fn whiten(page: &mut image::RgbImage) {
+    const N: usize = 24;
+    let (w, h) = (page.width() as usize, page.height() as usize);
+    let raw = page.as_raw();
+    let cell = |k: usize| -> [f32; 3] {
+        let (cx, cy) = (k % N, k / N);
+        let mut v: Vec<[u8; 3]> = Vec::new();
+        for y in (cy * h / N..(cy + 1) * h / N).step_by(5) {
+            v.extend((cx * w / N..(cx + 1) * w / N).step_by(5).map(|x| std::array::from_fn(|c| raw[(y * w + x) * 3 + c])));
+        }
+        if v.is_empty() {
+            return [0.0; 3];
+        }
+        let i = v.len() * 80 / 100;
+        v.select_nth_unstable_by_key(i, |p| p.iter().map(|c| *c as u32).sum::<u32>()).1.map(|c| c as f32)
+    };
+    let lum = |c: &[f32; 3]| c.iter().sum::<f32>() / 3.0;
+    let mut grid: Vec<[f32; 3]> = (0..N * N).into_par_iter().map(cell).collect();
+    let mut all: Vec<f32> = grid.iter().map(lum).collect();
+    all.sort_by(f32::total_cmp);
+    let usual = all[all.len() * 3 / 4];
+    let paper: Vec<bool> = grid.iter().map(|c| lum(c) > usual * 0.72).collect();
+    if usual < 60.0 || !paper.iter().any(|p| *p) {
+        return;
+    }
+    let known = grid.clone();
+    for (k, c) in grid.iter_mut().enumerate() {
+        // Trung bình các ô giấy quanh đó, càng gần càng nặng; ô giấy thì chủ yếu theo chính nó.
+        let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+        for (j, p) in known.iter().enumerate().filter(|(j, _)| paper[*j]) {
+            let d = (k % N).abs_diff(j % N).pow(2) + (k / N).abs_diff(j / N).pow(2);
+            let wt = 1.0 / (0.3 + d as f32).powi(2);
+            (0..3).for_each(|i| sum[i] += wt * p[i]);
+            n += wt;
+        }
+        *c = sum.map(|s| (s / n).max(40.0));
+    }
+    page.as_mut().par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        let fy = ((y as f32 + 0.5) / h as f32 * N as f32 - 0.5).clamp(0.0, N as f32 - 1.001);
+        let (j, b) = (fy as usize, fy.fract());
+        for (x, p) in row.chunks_exact_mut(3).enumerate() {
+            let fx = ((x as f32 + 0.5) / w as f32 * N as f32 - 0.5).clamp(0.0, N as f32 - 1.001);
+            let (i, a) = (fx as usize, fx.fract());
+            for c in 0..3 {
+                let g = |i: usize, j: usize| grid[j * N + i][c];
+                let light = (g(i, j) * (1.0 - a) + g(i + 1, j) * a) * (1.0 - b) + (g(i, j + 1) * (1.0 - a) + g(i + 1, j + 1) * a) * b;
+                // Gần trắng thì cho trắng hẳn, để hình chìm vào nền trang Word.
+                p[c] = (p[c] as f32 / light * 1.05 * 255.0).min(255.0) as u8;
+            }
+        }
+    });
+}
+
+/// Cắt hình minh hoạ, chừa một chút lề.
+fn figure(page: &image::RgbImage, b: [f32; 4]) -> Option<image::RgbImage> {
+    let (w, h) = (page.width() as f32, page.height() as f32);
+    let (x0, y0) = (((b[0] - 0.008) * w).max(0.0) as u32, ((b[1] - 0.004) * h).max(0.0) as u32);
+    let (x1, y1) = (((b[2] + 0.008) * w).min(w) as u32, ((b[3] + 0.004) * h).min(h) as u32);
+    if x1 < x0 + 24 || y1 < y0 + 24 {
+        return None;
+    }
+    let im = image::imageops::crop_imm(page, x0, y0, x1 - x0, y1 - y0).to_image();
+    // Khung trống trơn thì không phải hình.
+    let ink = im.pixels().step_by(3).filter(|p| p.0.iter().map(|v| *v as u32).sum::<u32>() < 450).count();
+    (ink * 3 * 500 > (im.width() * im.height()) as usize).then_some(im)
+}
+
 struct Fused {
     blocks: Vec<markup::Block>,
     cells: Vec<fuse::Cell>,
@@ -257,7 +456,7 @@ pub fn run(
     const CLOSE: usize = 5;
     let total = singles * (plan.len() + HEAVY + CLOSE);
     let done = AtomicUsize::new(0);
-    let model: Mutex<HashMap<usize, Result<Vec<Letter>>>> = Mutex::new(HashMap::new());
+    let model: Mutex<HashMap<usize, Result<(Vec<Letter>, bool)>>> = Mutex::new(HashMap::new());
     // Bằng CPU thì thanh tiến độ đứng yên vài phút mỗi trang, nên phải nói rõ đang tới đâu.
     let label = || if set.cpu { format!("Đọc bằng CPU, xong {}/{singles} trang", model.lock().unwrap().len()) } else { "Đọc chữ".into() };
     let absent: Mutex<Option<String>> = Mutex::new(None);
@@ -318,7 +517,7 @@ pub fn run(
             }
         });
         'p: for (pi, p) in pages.iter().enumerate() {
-            let src = |i: usize, h: Mat3| Source { rgb: photos[i].rgb.clone(), overlay: analysis.overlays[i].clone(), to_main: h };
+            let src = |i: usize, h: Mat3| Source { rgb: crate::grouping::pixels(&photos[i]), overlay: analysis.overlays[i].clone(), to_main: h };
             let mut group = vec![src(p.main, Mat3::IDENTITY)];
             group.extend(p.sups.iter().filter_map(|s| Some(src(s.photo, s.to_main?))));
             let mut todo = vec![(group, photos[p.main].name.clone(), false)];
@@ -393,6 +592,7 @@ pub fn run(
     // Có mô hình mà card không chạy nổi thì vẫn còn đường CPU.
     let advice = if set.cpu || !store::missing(engine).is_empty() { "" } else { ". Bật chế độ đọc bằng CPU rồi đọc lại thì đúng hơn nhiều, nhưng mỗi trang mất vài phút" };
     let mut strong: Vec<Option<Fused>> = Vec::new();
+    let mut numbers: Vec<Option<String>> = vec![None; sheets.len()];
     let wanted: Vec<bool> = (0..sheets.len()).map(|k| matches!(model.get(&k), Some(Ok(_)))).collect();
     let base_done = done.load(Relaxed) as f32;
     let closer = inspect(&sheets, &raw, &wanted, engine, set.cpu, cancel, &|f| progress("Soi từng dòng", (base_done + f * (singles * CLOSE) as f32) / total as f32));
@@ -404,10 +604,15 @@ pub fn run(
         let base = lines[k].clone().unwrap_or_default();
         let first = raw[k].as_deref().unwrap_or(&[]);
         strong.push(match model.remove(&k) {
-            Some(Ok(l)) => {
+            Some(Ok((l, whole))) => {
+                if !whole {
+                    s.warnings.push("Mô hình viết lặp ở cuối trang này nên phần cuối có thể thiếu, hãy so với ảnh".into());
+                }
                 let mut blocks = markup::parse(&l);
-                // Lời mô hình tả hình ảnh không phải chữ trên giấy.
-                blocks.retain(|b| !b.is_picture());
+                // Lời mô hình tả hình ảnh không phải chữ trên giấy; hình thì cắt từ ảnh ra.
+                blocks.iter_mut().filter(|b| b.is_picture()).for_each(|b| b.lines.clear());
+                join_pictures(&mut blocks);
+                numbers[k] = take_number(&mut blocks);
                 let (mut cells, lost) = fuse::attach(&blocks, &base, first, size);
                 match &closer {
                     Ok((c, unread)) => {
@@ -432,6 +637,10 @@ pub fn run(
         }
     }
     fuse::spread(&mut strong.iter_mut().flatten().map(|f| &mut f.cells).collect::<Vec<_>>());
+    if set.lang != Lang::Eng {
+        fuse::context(&mut strong.iter_mut().flatten().map(|f| &mut f.cells).collect::<Vec<_>>());
+        fuse::formulas(&mut strong.iter_mut().flatten().map(|f| (&mut f.cells, &mut f.blocks)).collect::<Vec<_>>());
+    }
     for (f, l) in strong.iter_mut().zip(&lines) {
         if let Some(f) = f {
             f.copy = fuse::mirror(&f.cells, l.as_deref().unwrap_or(&[]));
@@ -450,7 +659,7 @@ pub fn run(
     }
     let mut out: Vec<PageOut> = Vec::new();
     let mut cleared = vec![false; pages.len()];
-    for ((s, lines), fused) in sheets.into_iter().zip(lines).zip(strong) {
+    for (((s, lines), fused), number) in sheets.into_iter().zip(lines).zip(strong).zip(numbers) {
         let read = lines.is_some();
         let lines = lines.unwrap_or_default();
         let mut paras = match fused {
@@ -462,7 +671,13 @@ pub fn run(
                 }
                 let size = (s.img.w as f32, s.img.h as f32);
                 mended[s.page].extend(fuse::settle(&mut f.cells, &f.copy, &lines));
-                fuse::paras(&f.blocks, &f.cells, &lines, size, s.letter, set.keep_lines)
+                let page = f.blocks.iter().any(markup::Block::is_picture).then(|| image::load_from_memory(&s.photo).ok()).flatten().map(|i| {
+                    let mut i = i.to_rgb8();
+                    whiten(&mut i);
+                    i
+                });
+                let cut = |b: [f32; 4]| page.as_ref().and_then(|p| figure(p, b));
+                fuse::paras(&f.blocks, &f.cells, &lines, size, s.letter, set.keep_lines, &cut)
             }
             None => layout::build(&lines, &s.leaders, &s.img, s.letter, set.keep_lines),
         };
@@ -479,8 +694,9 @@ pub fn run(
             p.paras.append(&mut paras);
             continue;
         }
-        out.push(PageOut { title: s.title, preview: s.preview, paras, warnings, mended: std::mem::take(&mut mended[s.page]), renumbered: std::mem::take(&mut renumbered[s.page]) });
+        out.push(PageOut { number, title: s.title, preview: s.preview, paras, warnings, mended: std::mem::take(&mut mended[s.page]), renumbered: std::mem::take(&mut renumbered[s.page]) });
     }
+    mend_numbers(&mut out);
     Ok(out)
 }
 
@@ -523,6 +739,58 @@ mod tests {
         assert!(asked.load(Relaxed) < 12);
         // Người dùng bấm Dừng thì không hỏi thêm dòng nào.
         assert_eq!(round(&todo, 4, &AtomicBool::new(true), &|_| panic!("đã dừng rồi")), todo);
+    }
+
+    #[test]
+    fn page_numbers_reveal_missing_pages() {
+        let page = |n: Option<&str>| PageOut { title: String::new(), number: n.map(Into::into), preview: Arc::new(image::GrayImage::new(1, 1)), paras: vec![], warnings: vec![], mended: vec![], renumbered: vec![] };
+        let check = |v: &[Option<&str>]| {
+            let mut p: Vec<PageOut> = v.iter().map(|n| page(*n)).collect();
+            mend_numbers(&mut p);
+            (p.iter().map(|p| p.number.clone().unwrap_or_default()).collect::<Vec<_>>().join(" "), gaps(&p))
+        };
+        // Bìa không có số, phần đầu đánh số La Mã, rồi đếm lại từ 1.
+        assert_eq!(check(&[None, Some("ii"), Some("iii"), Some("iv"), Some("1"), None, Some("3")]).1, Vec::<String>::new());
+        assert_eq!(check(&[Some("13"), Some("15"), Some("16")]).1, ["Giữa trang in số 13 và trang in số 15 có thể thiếu 1 trang"]);
+        // Số 35 bị cắt nửa nên đọc thành 50: hai trang bên cạnh cho biết số đúng.
+        assert_eq!(check(&[Some("34"), Some("50"), Some("36")]), ("34 35 36".into(), vec![]));
+        assert!(check(&[Some("7"), Some("6")]).1[0].contains("sai thứ tự"));
+        assert_eq!((roman("ix"), roman("xiv"), roman("B")), (Some(9), Some(14), None));
+    }
+
+    #[test]
+    fn pictures_side_by_side_stay_together() {
+        let l = |s: &str| s.chars().map(|c| (c, 1.0)).collect::<Vec<_>>();
+        // Mô hình liệt kê hết cột trái rồi mới tới cột phải.
+        let pic = |b: &str| format!("<div data-bbox=\"{b}\" data-label=\"Figure\"><p>x</p></div>");
+        let html = [pic("10 100 400 200"), pic("10 300 400 400"), pic("500 90 900 210"), pic("500 290 900 410"), "<div data-bbox=\"10 420 900 440\" data-label=\"Caption\"><p>Hình 1</p></div>".into(), pic("10 500 900 600")].concat();
+        let mut b = markup::parse(&l(&html));
+        join_pictures(&mut b);
+        let got: Vec<[i32; 4]> = b.iter().map(|b| b.bbox.map(|v| (v * 1000.0).round() as i32)).collect();
+        assert_eq!(got, [[10, 90, 900, 210], [10, 290, 900, 410], [10, 420, 900, 440], [10, 500, 900, 600]]);
+    }
+
+    #[test]
+    fn paper_turns_white_but_a_dark_photo_stays_dark() {
+        // Giấy sáng dần từ trái sang phải, giữa trang có một ảnh in tối.
+        let mut im = image::RgbImage::from_fn(600, 600, |x, _| image::Rgb([(150 + x / 8) as u8; 3]));
+        (200..420).for_each(|y| (220..460).for_each(|x| im.put_pixel(x, y, image::Rgb([if (x / 9 + y / 9) % 5 == 0 { 120 } else { 40 }; 3]))));
+        whiten(&mut im);
+        for (x, y) in [(20, 20), (300, 100), (580, 580), (190, 300)] {
+            assert!(im.get_pixel(x, y).0[0] > 246, "{x},{y}: {:?}", im.get_pixel(x, y));
+        }
+        let mean = (220..400).flat_map(|y| (240..440).map(move |x| (x, y))).map(|(x, y)| im.get_pixel(x, y).0[0] as f32).sum::<f32>() / (180.0 * 200.0);
+        assert!((50.0..100.0).contains(&mean), "{mean}");
+        assert!(figure(&im, [0.02, 0.02, 0.2, 0.2]).is_none());
+        assert_eq!(figure(&im, [0.35, 0.3, 0.8, 0.75]).unwrap().width(), 279);
+    }
+
+    #[test]
+    fn the_page_number_is_not_part_of_the_text() {
+        let l = |s: &str| s.chars().map(|c| (c, 1.0)).collect::<Vec<_>>();
+        let mut b = markup::parse(&l("<div data-bbox=\"470 14 500 32\" data-label=\"Page-Header\">33</div><div data-bbox=\"100 90 600 110\" data-label=\"Text\"><p>42</p></div>"));
+        assert_eq!((take_number(&mut b), b.len()), (Some("33".into()), 1));
+        assert_eq!((take_number(&mut b), b.len()), (None, 1));
     }
 
     #[test]

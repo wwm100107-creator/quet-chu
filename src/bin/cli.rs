@@ -106,6 +106,7 @@ fn main() -> Result<()> {
         for s in &p.sups {
             let how = match s.why {
                 grouping::Why::Matched(n) => format!("khớp {n} điểm"),
+                grouping::Why::Zoomed(n) => format!("mảnh phóng to, khớp {n} điểm"),
                 grouping::Why::Guessed => "ĐOÁN theo thứ tự chụp, nên xem lại".into(),
                 grouping::Why::Manual => "gán tay".into(),
             };

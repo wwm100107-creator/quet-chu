@@ -85,8 +85,9 @@ fn shuffled_and_rephotographed_sups_still_find_their_page() {
         .par_iter()
         .enumerate()
         .map(|(i, p)| {
-            let rgb = if is_main[i] { p.rgb.clone() } else { Arc::new(retake(&p.rgb, i as u64 + 1)) };
-            (photo::Photo { rgb, ..p.clone() }, truth[i], is_main[i])
+            let rgb = p.rgb().unwrap();
+            let rgb = if is_main[i] { rgb } else { Arc::new(retake(&rgb, i as u64 + 1)) };
+            (photo::Photo::from_memory(&p.name, rgb), truth[i], is_main[i])
         })
         .collect();
     let mut r = Rng(20261224);
@@ -96,7 +97,7 @@ fn shuffled_and_rephotographed_sups_still_find_their_page() {
     for (i, s) in set.iter_mut().enumerate() {
         s.0.name = format!("IMG_{i:04}.jpg");
         if let Some(d) = std::env::var_os("QUETCHU_TEST_OUT") {
-            s.0.rgb.save(PathBuf::from(d).join(&s.0.name)).unwrap();
+            s.0.rgb().unwrap().save(PathBuf::from(d).join(&s.0.name)).unwrap();
         }
     }
     let photos: Vec<_> = set.iter().map(|s| s.0.clone()).collect();

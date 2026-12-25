@@ -144,7 +144,23 @@ pub fn saturation(im: &RgbImage) -> Gray {
 
 /// Vùng giống giấy: sáng và gần như không màu, tính theo trung bình lân cận.
 pub fn paper_mask(im: &RgbImage) -> Gray {
-    let r = (im.width().max(im.height()) as usize / 150).max(4);
+    paper_near(im, (im.width().max(im.height()) as usize / 150).max(4))
+}
+
+/// Chỗ có màu rõ rệt (bàn gỗ, tay, bìa sách). Độ có màu tính so với độ sáng của giấy, vì chỗ tối thì vài đơn vị nhiễu
+/// cũng ra "màu" rất đậm.
+pub fn tinted(im: &RgbImage, r: usize) -> Vec<bool> {
+    let g = Gray::from_rgb(im).box_mean(r);
+    let mut v: Vec<f32> = g.d.iter().step_by(37).copied().collect();
+    v.sort_by(f32::total_cmp);
+    let bright = v[v.len() * 9 / 10].max(0.2);
+    let tint = im.as_raw().par_chunks_exact(3).map(|p| (p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])) as f32 / 255.0).collect();
+    let tint = Gray { w: g.w, h: g.h, d: tint }.box_mean(r);
+    g.d.iter().zip(&tint.d).map(|(&l, &t)| t > 0.21 * bright || (l < 0.42 * bright && t > 0.08 * bright)).collect()
+}
+
+/// `r` là bán kính vùng lân cận: nhỏ thì thấy được dải giấy hẹp giữa hình và mép trang.
+pub fn paper_near(im: &RgbImage, r: usize) -> Gray {
     let g = Gray::from_rgb(im).box_mean(r);
     let s = saturation(im).box_mean(r);
     let mut v: Vec<f32> = g.d.iter().step_by(37).copied().collect();

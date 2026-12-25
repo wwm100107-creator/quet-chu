@@ -40,7 +40,8 @@ pub fn detect(g: &Gray, mask: &Gray, max_side: usize, max_features: usize) -> Ve
             .map(|p| Gray { w: p[0].w, h: p[0].h, d: p[1].d.iter().zip(&p[0].d).map(|(a, b)| a - b).collect() })
             .collect();
         let up = (1u32 << oct) as f32 / f;
-        extrema(&gs, &dog, up, mask, &mut raw);
+        // Đổi cỡ ảnh tính theo tâm điểm ảnh, nên toạ độ quy về ảnh gốc phải cộng thêm phần lệch tâm.
+        extrema(&gs, &dog, up, 0.5 / f - 0.5, mask, &mut raw);
         let half = &gs[S];
         cur = Gray {
             w: half.w / 2,
@@ -76,7 +77,7 @@ fn spread(mut raw: Vec<(f32, Feature)>, w: f32, h: f32, max: usize) -> Vec<Featu
     keep
 }
 
-fn extrema(gs: &[Gray], dog: &[Gray], up: f32, mask: &Gray, out: &mut Vec<(f32, Feature)>) {
+fn extrema(gs: &[Gray], dog: &[Gray], up: f32, shift: f32, mask: &Gray, out: &mut Vec<(f32, Feature)>) {
     let (w, h) = (dog[0].w, dog[0].h);
     let b = 6usize;
     if w <= 2 * b || h <= 2 * b {
@@ -128,8 +129,8 @@ fn extrema(gs: &[Gray], dog: &[Gray], up: f32, mask: &Gray, out: &mut Vec<(f32, 
                     continue;
                 }
                 let (fx, fy) = (x as f32 + ox, y as f32 + oy);
-                let (gx, gy) = (fx * up, fy * up);
-                let (mx, my) = ((gx as usize).min(mask.w - 1), (gy as usize).min(mask.h - 1));
+                let (gx, gy) = (fx * up + shift, fy * up + shift);
+                let (mx, my) = ((gx.max(0.0) as usize).min(mask.w - 1), (gy.max(0.0) as usize).min(mask.h - 1));
                 if mask.at(mx, my) < 0.5 {
                     continue;
                 }

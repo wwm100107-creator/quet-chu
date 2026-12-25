@@ -3,15 +3,95 @@ use crate::clean::Leader;
 use crate::img::Gray;
 use crate::vote::Token;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
+    #[default]
     Left,
     Center,
     Right,
 }
 
-#[derive(Clone, Debug)]
+/// Từ nên xem lại, kèm mức: 2 = nhiều khả năng sai, 1 = các lần đọc chưa thống nhất.
+pub type Doubts = Vec<(String, u8)>;
+
+#[derive(Clone, Debug, Default)]
+pub struct Cell {
+    pub text: String,
+    /// Ô gộp chiếm mấy cột, mấy hàng.
+    pub cols: usize,
+    pub rows: usize,
+    pub bold: bool,
+    pub align: Align,
+    pub doubts: Doubts,
+}
+
+/// Bảng: từng hàng gồm các ô bắt đầu ở hàng đó, y như trong HTML.
+#[derive(Clone, Debug, Default)]
+pub struct Table {
+    pub rows: Vec<Vec<Cell>>,
+}
+
+/// Một chỗ trên lưới của bảng.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    /// Ô (hàng, thứ tự trong hàng) bắt đầu ở đây.
+    Start(usize, usize),
+    /// Thuộc ô gộp bắt đầu ở nơi khác; `true` là phần kéo xuống từ hàng trên.
+    Covered(usize, usize, bool),
+    /// Mô hình viết thiếu ô.
+    Empty,
+}
+
+impl Table {
+    /// Trải các ô lên lưới vuông vắn: mọi hàng cùng số cột, ô gộp tính đủ chỗ của nó.
+    pub fn grid(&self) -> Vec<Vec<Spot>> {
+        let n = self.rows.len();
+        let mut g: Vec<Vec<Option<Spot>>> = vec![Vec::new(); n];
+        for (r, row) in self.rows.iter().enumerate() {
+            let mut c = 0;
+            for (k, cell) in row.iter().enumerate() {
+                while g[r].get(c).is_some_and(Option::is_some) {
+                    c += 1;
+                }
+                for y in r..(r + cell.rows.max(1)).min(n) {
+                    for x in c..c + cell.cols.max(1) {
+                        if g[y].len() <= x {
+                            g[y].resize(x + 1, None);
+                        }
+                        g[y][x].get_or_insert(if (y, x) == (r, c) { Spot::Start(r, k) } else { Spot::Covered(r, k, y > r) });
+                    }
+                }
+                c += cell.cols.max(1);
+            }
+        }
+        let w = g.iter().map(Vec::len).max().unwrap_or(0);
+        g.into_iter().map(|r| r.into_iter().chain(std::iter::repeat(None)).take(w).map(|s| s.unwrap_or(Spot::Empty)).collect()).collect()
+    }
+
+    /// Từng hàng thành một dòng chữ, các ô cách nhau bằng " | ".
+    pub fn lines(&self) -> Vec<String> {
+        let one = |s: &Spot| if let Spot::Start(r, c) = s { self.rows[*r][*c].text.clone() } else { String::new() };
+        self.grid().iter().map(|r| r.iter().map(one).collect::<Vec<_>>().join(" | ")).collect()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum Body {
+    /// Đoạn chữ thường, nằm trong `Para::text`.
+    #[default]
+    Text,
+    Table(Table),
+    /// Hình minh hoạ cắt từ trang đã nắn.
+    Picture(std::sync::Arc<image::RgbImage>),
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Para {
+    pub body: Body,
+    /// Cấp tiêu đề 1..4; 0 là chữ thường.
+    pub level: u8,
+    /// Công thức nhiều tầng trong đoạn: (chữ một dòng như trong `text`, LaTeX).
+    pub math: Vec<(String, String)>,
     /// `\t` là chỗ có dãy chấm dẫn tới số trang; `\n` là xuống dòng giữ nguyên.
     pub text: String,
     pub align: Align,
@@ -20,8 +100,51 @@ pub struct Para {
     pub indent: f32,
     /// Khoảng dọc của đoạn trên ảnh trang đã nắn (0..1), để tô sáng khi đối chiếu.
     pub span: (f32, f32),
-    /// Từ nên xem lại, kèm mức: 2 = nhiều khả năng sai, 1 = các lần đọc chưa thống nhất.
-    pub doubts: Vec<(String, u8)>,
+    pub doubts: Doubts,
+}
+
+impl Para {
+    /// Mọi mẩu chữ người dùng sửa được trong đoạn: chính nó, hoặc từng ô của bảng.
+    pub fn texts(&self) -> Vec<(&str, &Doubts)> {
+        match &self.body {
+            Body::Text => vec![(&self.text, &self.doubts)],
+            Body::Table(t) => t.rows.iter().flatten().map(|c| (c.text.as_str(), &c.doubts)).collect(),
+            Body::Picture(_) => Vec::new(),
+        }
+    }
+
+    pub fn texts_mut(&mut self) -> Vec<(&mut String, &mut Doubts)> {
+        match &mut self.body {
+            Body::Text => vec![(&mut self.text, &mut self.doubts)],
+            Body::Table(t) => t.rows.iter_mut().flatten().map(|c| (&mut c.text, &mut c.doubts)).collect(),
+            Body::Picture(_) => Vec::new(),
+        }
+    }
+}
+
+/// Cấp tiêu đề của một dòng: "CHƯƠNG 2." là 1, "2.3." là 2, "2.3.4." là 3, sâu hơn là 4. `strong` là chữ đậm hoặc mô
+/// hình đã nhận ra là tiêu đề.
+pub fn level(text: &str, strong: bool) -> u8 {
+    let t = text.trim();
+    if t.is_empty() || t.contains('\t') || t.chars().count() > 220 {
+        return 0;
+    }
+    let caps = t.chars().filter(|c| c.is_alphabetic()).all(char::is_uppercase);
+    let first = t.split_whitespace().next().unwrap_or("");
+    if t.to_lowercase().starts_with("chương ") && (strong || caps) && t.split_whitespace().nth(1).is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit() || "IVX".contains(c))) {
+        return 1;
+    }
+    // "2.1.HOẠT CHẤT" viết dính cũng tính.
+    let num: String = first.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let parts = num.split('.').filter(|p| !p.is_empty()).count();
+    let rest = t[num.len()..].trim_start();
+    if num.starts_with(|c: char| c.is_ascii_digit()) && !num.contains("..") && (2..=6).contains(&parts) && rest.starts_with(char::is_uppercase) && num.split('.').all(|p| p.len() < 3) {
+        // Mục nhỏ thường in chữ thường; mục lớn mà không đậm thì chỉ là câu nhắc tới số mục.
+        let short = t.chars().count() < 130 && !t.ends_with(['.', ';', ',']);
+        return if strong || parts >= 4 && short { parts.min(4) as u8 } else { 0 };
+    }
+    const TOPS: [&str; 16] = ["MỤC LỤC", "LỜI CẢM ƠN", "LỜI CAM ĐOAN", "LỜI NÓI ĐẦU", "LỜI MỞ ĐẦU", "DANH MỤC", "TÀI LIỆU THAM KHẢO", "PHỤ LỤC", "KẾT LUẬN", "MỞ ĐẦU", "ĐẶT VẤN ĐỀ", "TÓM TẮT", "ABSTRACT", "REFERENCES", "KIẾN NGHỊ", "NHẬN XÉT CỦA"];
+    (strong && caps && t.chars().count() < 80 && TOPS.iter().any(|k| t.starts_with(k))) as u8
 }
 
 struct Line<'a> {
@@ -199,10 +322,11 @@ pub fn build(lines: &[Vec<Token>], leaders: &[Leader], img: &Gray, letter: f32, 
             p.doubts.extend(doubts);
         } else {
             let indent = if align == Align::Left && gl > 0.65 * letter { (gl / width).min(0.5) } else { 0.0 };
-            out.push(Para { text: l.text.clone(), align, bold: l.bold, indent, span: (top, bot), doubts: doubts.collect() });
+            out.push(Para { text: l.text.clone(), align, bold: l.bold, indent, span: (top, bot), doubts: doubts.collect(), ..Default::default() });
         }
         prev = Some((i, align));
     }
+    out.iter_mut().for_each(|p| p.level = level(&p.text, p.bold));
     out
 }
 
@@ -238,6 +362,37 @@ mod tests {
         let p = build(&ls, &[], &img, 30.0, false);
         let t: Vec<_> = p.iter().map(|p| (p.text.as_str(), p.align)).collect();
         assert_eq!(t, [("TIÊU ĐỀ", Align::Center), ("Đoạn cuối tiếp cuối hết.", Align::Left), ("Mới cuối xong.", Align::Left)]);
+    }
+
+    #[test]
+    fn headings_are_told_from_sentences() {
+        for (t, strong, want) in [
+            ("CHƯƠNG 4. KẾT QUẢ VÀ BÀN LUẬN", true, 1),
+            ("4.1. THẨM ĐỊNH QUY TRÌNH", true, 2),
+            ("2.1.HOẠT CHẤT GLICLAZID", true, 2),
+            ("4.1.1. Khảo sát tính tuyến tính", true, 3),
+            ("3.3.3.5. Khảo sát độ hòa tan", false, 4),
+            ("TÀI LIỆU THAM KHẢO", true, 1),
+            ("DANH MỤC BẢNG", true, 1),
+            ("2.1. Như đã nói ở phần trước thì độ tan tăng.", false, 0),
+            ("0,5 g gliclazid", true, 0),
+            ("1. Nghiên cứu quy trình định vị", false, 0),
+            ("2.3. ĐỘ HÒA TAN\t5", true, 0),
+            ("NGUYỄN THÀNH NHÂN", true, 0),
+            ("Bảng 4.1. Tương quan", true, 0),
+        ] {
+            assert_eq!(level(t, strong), want, "{t}");
+        }
+    }
+
+    #[test]
+    fn merged_cells_fill_a_square_grid() {
+        let c = |t: &str, cols, rows| Cell { text: t.into(), cols, rows, ..Default::default() };
+        let t = Table { rows: vec![vec![c("Chất", 1, 2), c("Độ tan", 2, 1)], vec![c("RT", 1, 1), c("CPT", 1, 1)], vec![c("Tween", 1, 1), c("9", 1, 1)]] };
+        assert_eq!(t.lines(), ["Chất | Độ tan | ", " | RT | CPT", "Tween | 9 | "]);
+        assert_eq!(t.grid()[1][0], Spot::Covered(0, 0, true));
+        assert_eq!(t.grid()[0][2], Spot::Covered(0, 1, false));
+        assert_eq!(t.grid()[2][2], Spot::Empty);
     }
 
     #[test]

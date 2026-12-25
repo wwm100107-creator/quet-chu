@@ -12,9 +12,13 @@ Vietnamese.*
 ## App làm được gì
 
 - Nhận cả đống ảnh một lượt, tự biết **hình sup** (ảnh chụp gần) nào của trang nào rồi ghép vào chỗ mờ.
+- Nhận cả **ảnh chụp màn hình phóng to dần**: chụp màn hình lúc xem trọn trang, rồi phóng to chụp từng mảnh. App dựng lại
+  tấm ảnh gốc ở độ nét cao nhất và tự bỏ nút, thanh vuốt của điện thoại.
 - Nắn thẳng trang cong, bỏ bóng, san sáng.
 - Đọc bằng ba bộ đọc bỏ phiếu cho từng từ. Từ nào chưa chắc thì **tô vàng** để bạn dò lại.
-- Xuất Word, PDF, TXT, hoặc Word để mở bằng Google Tài liệu. Giữ tiêu đề, căn lề, chữ đậm, mục lục.
+- Xuất Word, PDF, TXT, hoặc Word để mở bằng Google Tài liệu. Giữ tiêu đề (Heading 1 tới 4), căn lề, chữ đậm, mục lục,
+  **bảng thật** có ô gộp, **hình minh hoạ** cắt từ trang, và công thức (trong Word là công thức sửa được).
+- Lấy số trang in trên giấy ra khỏi phần chữ, và dùng nó để báo khi có vẻ thiếu trang hay sai thứ tự.
 
 ## Tải và mở
 
@@ -70,7 +74,8 @@ Terminal: `xattr -dr com.apple.quarantine /Applications/QuetChu.app`
 
 - Mô hình ngôn ngữ có thể viết ra một từ nghe hợp lý mà trên giấy không có. Hai bộ đọc còn lại soi chéo để sửa hoặc
   tô vàng những chỗ này, nhưng không bảo đảm bắt được hết. Số liệu, tên riêng, liều lượng thì nên tự dò lại.
-- Bảng kẻ ô xuất ra thành từng dòng, các ô cách nhau bằng dấu `|`. Chữ nghiêng chưa được giữ.
+- Chữ nghiêng, và chữ đậm nằm giữa câu, chưa được giữ. Trong file TXT thì bảng thành từng dòng, các ô cách nhau bằng
+  dấu `|`.
 
 ## Dòng lệnh
 
@@ -101,10 +106,14 @@ Gỡ app: xoá app và thư mục đó.
 
 1. `features.rs`, `grouping.rs`: tìm điểm đặc trưng (SIFT), so từng cặp ảnh, chỉ nhận khi các điểm cùng theo một
    phép biến đổi hình học **và** chữ ở vùng chung trùng nhau thật. Ảnh ít phóng to nhất trong nhóm là trang chính.
+   `series.rs`: loạt ảnh chụp màn hình thì mảnh và toàn cảnh là cùng một ảnh, chỉ khác độ phóng và chỗ đứng. Ràng buộc
+   này đủ chặt để đặt từng mảnh chính xác dưới một điểm ảnh, nên dựng lại được tấm ảnh gốc mà không cần căn chỉnh.
 2. `mosaic.rs`: chồng hình sup lên trang chính, mỗi điểm lấy từ ảnh rõ nhất. Căn xong thì soát lại từng vùng; vùng nào
    lệch thì tính lại phép đặt hình, vẫn không khớp thì dùng ảnh trang chính ở đó.
 3. `rectify.rs`, `clean.rs`: đo độ nghiêng của dòng chữ ở từng vùng rồi nắn thẳng, san sáng, bỏ bóng gáy sách.
 4. `chandra.rs`, `markup.rs`: mô hình Chandra OCR 2 đọc cả trang trên card đồ họa hoặc CPU, cho ra câu chữ và bố cục.
+   App theo dõi từng chữ nó viết: thấy viết lặp thì ngắt ngay rồi cho đọc lại. `formula.rs` đổi công thức LaTeX thành chữ
+   dễ đọc và thành công thức của Word.
 5. `ocr.rs`, `vote.rs`, `vn.rs`: bộ đọc phụ (Tesseract) đọc cùng trang đó, cho biết từng từ nằm đâu.
    Rồi mô hình soi chữ (PaddleOCR-VL bản dạy riêng tiếng Việt) đọc lại từng dòng cắt rời. Nó không thấy câu trên câu
    dưới nên ít đoán theo ngữ cảnh hơn.

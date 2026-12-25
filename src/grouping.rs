@@ -26,6 +26,8 @@ pub struct Link {
 pub enum Why {
     /// Khớp hình học, kèm số điểm khớp.
     Matched(usize),
+    /// Mảnh phóng to của chính ảnh toàn cảnh (ảnh chụp màn hình), đặt được chính xác tới từng điểm ảnh.
+    Zoomed(usize),
     /// Không khớp được, đoán theo thứ tự chụp. Cần người dùng xem lại.
     Guessed,
     /// Người dùng tự gán.
@@ -56,9 +58,30 @@ pub struct Analysis {
 const MIN_INLIERS: usize = 14;
 const MIN_AGREE: f64 = 0.5;
 
-/// Tìm chi tiết đứng yên một chỗ trên nhiều ảnh cùng cỡ (nút cắt ảnh, thanh vuốt...).
-/// Trả về vùng che và, với từng ảnh, chi tiết đó có thật sự xuất hiện hay không.
-pub fn static_overlay(imgs: &[&Gray]) -> Option<(Gray, Vec<bool>)> {
+/// Chi tiết đứng yên một chỗ trên nhiều ảnh cùng cỡ (nút cắt ảnh, thanh vuốt...).
+pub struct Fixed {
+    pub mask: std::sync::Arc<Gray>,
+    /// Điểm nằm trên cạnh của chi tiết đó, kèm hướng cạnh.
+    pts: Vec<(usize, f32, f32)>,
+}
+
+impl Fixed {
+    /// Ảnh này có thật sự hiện chi tiết đó không.
+    pub fn shown(&self, g: &Gray) -> bool {
+        let ok = self
+            .pts
+            .iter()
+            .filter(|&&(i, ux, uy)| {
+                let (dx, dy) = (g.d[i + 1] - g.d[i - 1], g.d[i + g.w] - g.d[i - g.w]);
+                let m = dx.hypot(dy);
+                m > 0.04 && (dx * ux + dy * uy) / m > 0.7
+            })
+            .count();
+        ok * 2 > self.pts.len()
+    }
+}
+
+pub fn static_overlay(imgs: &[Gray]) -> Option<Fixed> {
     let n = imgs.len();
     if n < 6 {
         return None;
@@ -109,40 +132,31 @@ pub fn static_overlay(imgs: &[&Gray]) -> Option<(Gray, Vec<bool>)> {
             (i, sx / m, sy / m)
         })
         .collect();
-    let present = imgs
-        .iter()
-        .map(|g| {
-            let ok = pts
-                .iter()
-                .filter(|&&(i, ux, uy)| {
-                    let (dx, dy) = (g.d[i + 1] - g.d[i - 1], g.d[i + w] - g.d[i - w]);
-                    let m = dx.hypot(dy);
-                    m > 0.04 && (dx * ux + dy * uy) / m > 0.7
-                })
-                .count();
-            ok * 2 > pts.len()
-        })
-        .collect();
     let grown = core.box_mean((w.min(h) / 13).max(8));
-    Some((Gray { w, h, d: grown.d.iter().map(|v| if *v > 0.0004 { 1.0 } else { 0.0 }).collect() }, present))
+    let mask = Gray { w, h, d: grown.d.iter().map(|v| if *v > 0.0004 { 1.0 } else { 0.0 }).collect() };
+    Some(Fixed { mask: std::sync::Arc::new(mask), pts })
 }
 
-fn overlays(gray: &[Gray]) -> Vec<Option<std::sync::Arc<Gray>>> {
-    let mut out = vec![None; gray.len()];
-    let mut done = vec![false; gray.len()];
-    for i in 0..gray.len() {
-        if done[i] {
-            continue;
+/// Ảnh xám đầy đủ; file vừa biến mất thì coi như trang trắng, lúc đọc chữ app sẽ báo rõ.
+pub(crate) fn pixels(p: &Photo) -> std::sync::Arc<image::RgbImage> {
+    p.rgb().unwrap_or_else(|_| std::sync::Arc::new(image::RgbImage::from_pixel(p.size.0, p.size.1, image::Rgb([255; 3]))))
+}
+
+/// Chi tiết dính cố định của từng cỡ ảnh. Vài chục ảnh rải đều là đủ để nhận ra, không cần nạp hết cả loạt.
+fn fixed(photos: &[Photo]) -> std::collections::HashMap<(u32, u32), Fixed> {
+    let mut sizes: Vec<(u32, u32)> = photos.iter().map(|p| p.size).collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    let one = |s: (u32, u32)| {
+        let same: Vec<&Photo> = photos.iter().filter(|p| p.size == s).collect();
+        let n = same.len().min(40);
+        if n < 6 {
+            return None;
         }
-        let same: Vec<usize> = (i..gray.len()).filter(|&j| gray[j].w == gray[i].w && gray[j].h == gray[i].h).collect();
-        same.iter().for_each(|&j| done[j] = true);
-        let refs: Vec<&Gray> = same.iter().map(|&j| &gray[j]).collect();
-        if let Some((m, present)) = static_overlay(&refs) {
-            let m = std::sync::Arc::new(m);
-            same.iter().zip(present).filter(|p| p.1).for_each(|(&j, _)| out[j] = Some(m.clone()));
-        }
-    }
-    out
+        let some: Vec<Gray> = (0..n).into_par_iter().map(|k| Gray::from_rgb(&pixels(same[k * same.len() / n]))).collect();
+        Some((s, static_overlay(&some)?))
+    };
+    sizes.into_iter().filter_map(one).collect()
 }
 
 /// Kiểm tra hình học cho một cặp ảnh. Trả về phép biến `a -> b`.
@@ -221,17 +235,18 @@ fn uniq(v: &[(Pt, Pt)]) -> usize {
 /// Đã biết trước hai ảnh cùng trang nên chấp nhận ít điểm khớp hơn, nhưng vẫn phải trùng chữ thật.
 pub fn settle(photos: &[Photo], pages: &mut [Page], overlays: &[Option<std::sync::Arc<Gray>>]) {
     let prep = |i: usize| {
-        let g = Gray::from_rgb(&photos[i].rgb);
-        let f = features::detect(&g, &paper_mask(&photos[i].rgb), 2400, 5000);
-        (g, f)
+        let im = pixels(&photos[i]);
+        let (g, m) = (Gray::from_rgb(&im), paper_mask(&im));
+        let f = features::detect(&g, &m, 2400, 5000);
+        (g, m, f)
     };
     pages.par_iter_mut().filter(|p| p.sups.iter().any(|s| s.to_main.is_none())).for_each(|p| {
-        let (gm, fm) = prep(p.main);
+        let (gm, _, fm) = prep(p.main);
         for s in p.sups.iter_mut().filter(|s| s.to_main.is_none()) {
-            let (gs, fs) = prep(s.photo);
+            let (gs, ms, fs) = prep(s.photo);
             let m = features::match_features(&fs, &fm, 0.92);
             let Some((h, n)) = verify(&fs, &fm, &m, gm.w.max(gm.h) as f64) else { continue };
-            let h = refine(&same_scale(&gs, &paper_mask(&photos[s.photo].rgb), &h), &fm, h);
+            let h = refine(&same_scale(&gs, &ms, &h), &fm, h);
             let same = agreement(&gs, &gm, &overlays[s.photo], &overlays[p.main], &h).unwrap_or(0.0);
             if sane(&h, gs.w as f64, gs.h as f64) && same >= 0.4 {
                 s.to_main = Some(h);
@@ -333,17 +348,49 @@ fn sane(h: &Mat3, w: f64, hgt: f64) -> bool {
     mn > 0.12 && mx < 9.0 && mx / mn < 4.0 && det > 0.0
 }
 
+/// Gom cả lô ảnh: ảnh chụp màn hình phóng to dần đi đường riêng (nhanh và chắc hơn hẳn), còn lại so từng cặp.
 pub fn analyze(photos: &[Photo], progress: &(dyn Fn(&str, f32) + Sync)) -> Analysis {
+    progress("Xem qua các ảnh", 0.0);
+    let fixed = fixed(photos);
+    let (mut pages, overlays, rest) = crate::series::arrange(photos, &fixed, &|s, f| progress(s, f));
+    if rest.is_empty() {
+        return Analysis { pages, links: Vec::new(), overlays };
+    }
+    // Ảnh còn lại (chụp gần bằng tay, chụp lại từ góc khác...) đem so với các ảnh toàn cảnh và so với nhau.
+    let mut ids: Vec<usize> = rest.iter().copied().chain(pages.iter().map(|p| p.main)).collect();
+    ids.sort_unstable();
+    let some: Vec<Photo> = ids.iter().map(|&i| photos[i].clone()).collect();
+    let over: Vec<_> = ids.iter().map(|&i| overlays[i].clone()).collect();
+    let known: Vec<bool> = ids.iter().map(|i| !rest.contains(i)).collect();
+    let (more, links) = compare(&some, &over, &known, progress);
+    for mut p in more {
+        p.main = ids[p.main];
+        p.sups.iter_mut().for_each(|s| s.photo = ids[s.photo]);
+        match pages.iter_mut().find(|q| q.main == p.main) {
+            Some(q) => {
+                q.sups.append(&mut p.sups);
+                q.sups.sort_by_key(|s| s.photo);
+            }
+            None => pages.push(p),
+        }
+    }
+    pages.sort_by_key(|p| p.main);
+    let links = links.into_iter().map(|l| Link { a: ids[l.a], b: ids[l.b], ..l }).collect();
+    Analysis { pages, links, overlays }
+}
+
+/// So từng cặp ảnh chụp bất kỳ. `known` là những ảnh đã biết chắc là trang chính: hai ảnh như vậy thì khỏi so với nhau.
+fn compare(photos: &[Photo], overlays: &[Option<std::sync::Arc<Gray>>], known: &[bool], progress: &(dyn Fn(&str, f32) + Sync)) -> (Vec<Page>, Vec<Link>) {
     let n = photos.len();
     let t0 = std::time::Instant::now();
     progress("Tìm điểm đặc trưng", 0.0);
-    let gray: Vec<Gray> = photos.par_iter().map(|p| Gray::from_rgb(&p.rgb)).collect();
-    let overlays = overlays(&gray);
+    let images: Vec<_> = photos.par_iter().map(pixels).collect();
+    let gray: Vec<Gray> = images.par_iter().map(|p| Gray::from_rgb(p)).collect();
     let done = std::sync::atomic::AtomicUsize::new(0);
     let masks: Vec<Gray> = (0..n)
         .into_par_iter()
         .map(|i| {
-            let mut mask = paper_mask(&photos[i].rgb);
+            let mut mask = paper_mask(&images[i]);
             if let Some(o) = &overlays[i] {
                 mask.d.iter_mut().zip(&o.d).for_each(|(m, o)| *m *= 1.0 - o);
             }
@@ -362,7 +409,7 @@ pub fn analyze(photos: &[Photo], progress: &(dyn Fn(&str, f32) + Sync)) -> Analy
     if std::env::var_os("QUETCHU_TIMING").is_some() {
         eprintln!("điểm đặc trưng: {:?}, trung bình {}/ảnh", t0.elapsed(), feats.iter().map(Vec::len).sum::<usize>() / n.max(1));
     }
-    let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).collect();
+    let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).filter(|&(i, j)| !(known[i] && known[j])).collect();
     let done = std::sync::atomic::AtomicUsize::new(0);
     let links: Vec<Link> = pairs
         .par_iter()
@@ -389,7 +436,7 @@ pub fn analyze(photos: &[Photo], progress: &(dyn Fn(&str, f32) + Sync)) -> Analy
         })
         .collect();
     let heights: Vec<f32> = gray.par_iter().map(text_scale).collect();
-    let mut pages = cluster(n, &links, &heights);
+    let mut pages = cluster(n, &links, &heights, known);
     progress("Căn hình sup vào trang", 0.97);
     pages.par_iter_mut().filter(|p| !p.sups.is_empty()).for_each(|p| {
         let fm = features::detect(&gray[p.main], &masks[p.main], 2400, 9000);
@@ -399,8 +446,8 @@ pub fn analyze(photos: &[Photo], progress: &(dyn Fn(&str, f32) + Sync)) -> Analy
             }
         });
     });
-    settle(photos, &mut pages, &overlays);
-    Analysis { pages, links, overlays }
+    settle(photos, &mut pages, overlays);
+    (pages, links)
 }
 
 impl Page {
@@ -522,7 +569,7 @@ fn text_scale(g: &Gray) -> f32 {
 }
 
 /// Từ các cặp khớp dựng thành trang và hình sup.
-pub fn cluster(n: usize, links: &[Link], heights: &[f32]) -> Vec<Page> {
+pub fn cluster(n: usize, links: &[Link], heights: &[f32], known: &[bool]) -> Vec<Page> {
     let mut adj: Vec<Vec<(usize, Mat3, usize, f64)>> = vec![Vec::new(); n];
     for l in links {
         if let Some(inv) = l.h.inverse() {
@@ -558,17 +605,18 @@ pub fn cluster(n: usize, links: &[Link], heights: &[f32]) -> Vec<Page> {
     let mut pages: Vec<Page> = Vec::new();
     let mut lonely = Vec::new();
     for nodes in &comps {
-        if nodes.len() == 1 {
+        let sure: Vec<usize> = nodes.iter().copied().filter(|&i| known[i]).collect();
+        if nodes.len() == 1 && sure.is_empty() {
             lonely.push(nodes[0]);
             continue;
         }
         let min = nodes.iter().map(|&i| lz[i]).fold(f64::MAX, f64::min);
         // Ảnh ít phóng nhất là trang chính. Hai ảnh toàn cảnh không khớp nhau là hai trang khác nhau.
-        let mut cand: Vec<usize> = nodes.iter().copied().filter(|&i| lz[i] < min + 0.22).collect();
+        let mut cand: Vec<usize> = if sure.is_empty() { nodes.iter().copied().filter(|&i| lz[i] < min + 0.22).collect() } else { sure };
         cand.sort_unstable();
         let mut mains: Vec<usize> = Vec::new();
         for c in cand {
-            if !mains.iter().any(|&m| adj[c].iter().any(|e| e.0 == m)) {
+            if known[c] || !mains.iter().any(|&m| adj[c].iter().any(|e| e.0 == m)) {
                 mains.push(c);
             }
         }
@@ -641,7 +689,7 @@ mod tests {
     fn widest_photo_becomes_the_page() {
         // 0 là toàn trang; 1, 2 phóng to; 3 là trang khác; 4 là sup của 3 gửi trước nó thì vẫn đúng.
         let links = [link(0, 1, 2.5, 90), link(1, 2, 1.0, 200), link(3, 4, 2.0, 60)];
-        let p = cluster(5, &links, &[10.0, 25.0, 25.0, 10.0, 20.0]);
+        let p = cluster(5, &links, &[10.0, 25.0, 25.0, 10.0, 20.0], &[false; 5]);
         let got: Vec<_> = p.iter().map(|p| (p.main, p.sups.iter().map(|s| s.photo).collect::<Vec<_>>())).collect();
         assert_eq!(got, [(0, vec![1, 2]), (3, vec![4])]);
         // Ảnh 2 không nối thẳng với 0 nhưng vẫn suy được vị trí qua ảnh 1.
@@ -652,10 +700,19 @@ mod tests {
     #[test]
     fn unmatched_zoomed_photo_goes_to_previous_page_as_a_guess() {
         let links = [link(0, 1, 2.5, 90)];
-        let p = cluster(4, &links, &[10.0, 25.0, 30.0, 10.0]);
+        let p = cluster(4, &links, &[10.0, 25.0, 30.0, 10.0], &[false; 4]);
         assert_eq!(p.len(), 2);
         assert_eq!((p[0].sups[1].photo, p[0].sups[1].why), (2, Why::Guessed));
         assert!(p[1].sups.is_empty());
+    }
+
+    #[test]
+    fn known_pages_are_never_merged() {
+        // 0 và 3 là hai trang đã biết chắc; hình 1 khớp cả hai (khớp nhầm với 3) thì về trang khớp mạnh hơn.
+        let links = [link(0, 1, 2.5, 90), link(1, 3, 0.4, 20), link(3, 4, 2.0, 60)];
+        let p = cluster(5, &links, &[10.0, 25.0, 25.0, 10.0, 20.0], &[true, false, false, true, false]);
+        let got: Vec<_> = p.iter().map(|p| (p.main, p.sups.iter().map(|s| s.photo).collect::<Vec<_>>())).collect();
+        assert_eq!(got, [(0, vec![1, 2]), (3, vec![4])]);
     }
 
     #[test]
