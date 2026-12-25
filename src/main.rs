@@ -410,7 +410,7 @@ impl App {
                 if ui.add_enabled(!self.pages.is_empty(), go).clicked() {
                     self.read(&ctx);
                 }
-                ui.checkbox(&mut self.set.cpu, "Đọc bằng CPU (chậm)").on_hover_text("Bật khi máy không có card đồ họa đủ mạnh, hoặc card đang bận việc khác.\nKết quả tốt như dùng card, nhưng mỗi trang mất vài phút và cần khoảng 8 GB RAM còn trống.");
+                ui.checkbox(&mut self.set.cpu, "Đọc bằng CPU (chậm)").on_hover_text("Bật khi máy không có card đồ họa đủ mạnh, hoặc card đang bận việc khác.\nKết quả tốt như dùng card, nhưng mỗi trang mất vài phút, máy yếu có khi hơn 10 phút.\nCần khoảng 8 GB RAM còn trống.");
                 if let Some(n) = &mut self.need {
                     if ui.button("Tải mô hình").on_hover_text("Chưa có mô hình đọc chữ nên app chỉ dùng bộ đọc phụ, sai nhiều hơn hẳn").clicked() {
                         n.open = true;

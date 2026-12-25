@@ -36,7 +36,7 @@ Terminal: `xattr -dr com.apple.quarantine /Applications/QuetChu.app`
 
 - **Card đồ họa còn trống khoảng 6,3 GB bộ nhớ** (NVIDIA hoặc AMD có driver Vulkan), hoặc Mac chip Apple từ 16 GB RAM.
 - Không có card như vậy thì bật **Đọc bằng CPU (chậm)** cạnh nút Đọc chữ: vẫn hai mô hình đó, nhưng mỗi trang mất vài
-  phút và cần khoảng 8 GB RAM còn trống.
+  phút (máy yếu có khi hơn 10 phút) và cần khoảng 8 GB RAM còn trống.
 - Không bật thì app chỉ còn bộ đọc phụ, sai nhiều hơn hẳn và có báo ở từng trang.
 - Ổ đĩa trống khoảng 8 GB.
 - Với card NVIDIA RTX 2000 Ada, mỗi trang mất khoảng 35 giây.
@@ -84,7 +84,8 @@ quetchu-cli --help
 Trong AppImage: `./quet-chu-….AppImage --cli …`. Trên Mac: `/Applications/QuetChu.app/Contents/MacOS/quetchu-cli`.
 
 Máy có nhiều card thì chọn bằng biến `QUETCHU_CARD` (tên lấy từ `llama-server --list-devices`). `--cpu` là nút
-**Đọc bằng CPU (chậm)** trong app: trang mẫu đọc đúng như dùng card, mất khoảng 4 phút trên máy 4 nhân, 16 GB RAM.
+**Đọc bằng CPU (chậm)** trong app: trang mẫu đọc đúng như dùng card. Mỗi trang mất 3 tới 4 phút trên Core i7-13850HX,
+4 tới 11 phút trên máy 4 nhân, 16 GB RAM.
 
 ## Mô hình nằm ở đâu, gỡ app thế nào
 

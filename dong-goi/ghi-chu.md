@@ -12,7 +12,8 @@ xem cách giữ ở cuối trang.
 
 - Lần mở đầu tiên app hỏi tải hai mô hình đọc chữ (7,7 GB). Sau đó app không cần mạng.
 - Cần card đồ họa còn trống khoảng 6,3 GB, hoặc Mac chip Apple từ 16 GB RAM. Không có thì bật
-  **Đọc bằng CPU (chậm)**: đọc tốt như vậy nhưng mỗi trang mất vài phút, cần khoảng 8 GB RAM còn trống.
+  **Đọc bằng CPU (chậm)**: đọc tốt như vậy nhưng mỗi trang mất vài phút (máy yếu có khi hơn 10 phút), cần
+  khoảng 8 GB RAM còn trống.
 - Nâng từ 1.0.0 mà không tải lại mô hình: trên Windows, chép hai thư mục `chandra` và `soi-chu` trong `engine` của bản cũ
   sang `engine` của bản mới. Linux và macOS tự dùng lại mô hình cũ.
 - App chưa có chứng thư ký số nên Windows và macOS sẽ cảnh báo ở lần mở đầu. Cách mở có trong
