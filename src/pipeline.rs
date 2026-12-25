@@ -11,7 +11,7 @@ use crate::photo::Photo;
 use crate::chandra::{self, Letter};
 use crate::{contents, fuse, marks, rectify, store, vote};
 use anyhow::{Result, anyhow};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -106,8 +106,33 @@ pub fn mended_list(m: &[(String, String)]) -> String {
 /// Chữ của từng dòng và mức chắc chắn của từng từ, theo mô hình soi chữ.
 type Eyes = (Vec<Vec<vote::Token>>, Vec<Vec<f32>>);
 
+/// Làm mọi việc trong `todo` bằng `slots` luồng, trả về những việc hỏng. Hỏng liên tục mà không việc nào xong thì
+/// thôi luôn, phần chưa làm cũng tính là hỏng: lúc đó mô hình đã treo hoặc đã tắt.
+fn round(todo: &[usize], slots: usize, cancel: &AtomicBool, one: &(dyn Fn(usize) -> bool + Sync)) -> Vec<usize> {
+    let (next, streak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let done: Mutex<HashSet<usize>> = Mutex::new(HashSet::new());
+    std::thread::scope(|sc| {
+        for _ in 0..slots {
+            sc.spawn(|| {
+                while !cancel.load(Relaxed) && streak.load(Relaxed) < 2 * slots {
+                    let Some(&i) = todo.get(next.fetch_add(1, Relaxed)) else { break };
+                    if one(i) {
+                        streak.store(0, Relaxed);
+                        done.lock().unwrap().insert(i);
+                    } else {
+                        streak.fetch_add(1, Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    let done = done.into_inner().unwrap();
+    todo.iter().copied().filter(|i| !done.contains(i)).collect()
+}
+
 /// Cắt từng dòng chữ của các trang cho mô hình soi chữ đọc. Nó không thấy câu trên câu dưới nên ít đoán hơn.
-fn inspect(sheets: &[Sheet], lines: &[Option<Vec<Vec<vote::Token>>>], wanted: &[bool], engine: &Engine, cpu: bool, cancel: &AtomicBool, step: &(dyn Fn(f32) + Sync)) -> Result<Vec<Eyes>> {
+/// Kèm theo là số dòng của từng trang mà mô hình không trả lời dù đã hỏi lại.
+fn inspect(sheets: &[Sheet], lines: &[Option<Vec<Vec<vote::Token>>>], wanted: &[bool], engine: &Engine, cpu: bool, cancel: &AtomicBool, step: &(dyn Fn(f32) + Sync)) -> Result<(Vec<Eyes>, Vec<usize>)> {
     let mut out: Vec<Eyes> = lines.iter().map(|l| { let n = l.as_ref().map_or(0, Vec::len); (vec![Vec::new(); n], vec![Vec::new(); n]) }).collect();
     let mut jobs: Vec<(usize, usize, [f32; 4])> = Vec::new();
     for (k, ls) in lines.iter().enumerate().filter(|(k, _)| wanted[*k]) {
@@ -124,29 +149,45 @@ fn inspect(sheets: &[Sheet], lines: &[Option<Vec<Vec<vote::Token>>>], wanted: &[
             }
         }
     }
+    let mut unread = vec![0; sheets.len()];
     if jobs.is_empty() {
-        return Ok(out);
+        return Ok((out, unread));
     }
-    let reader = chandra::Reader::start(engine, &chandra::LINE, cpu, cancel)?;
-    let (next, count) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let timing = std::env::var_os("QUETCHU_TIMING").is_some();
+    let mut reader = chandra::Reader::start(engine, &chandra::LINE, cpu, cancel)?;
     let got: Mutex<Vec<(usize, Vec<Letter>)>> = Mutex::new(Vec::new());
-    std::thread::scope(|sc| {
-        for _ in 0..chandra::LINE.slots {
-            sc.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Relaxed);
-                    let Some(&(k, _, b)) = jobs.get(i) else { break };
-                    if cancel.load(Relaxed) {
-                        break;
-                    }
-                    if let Ok(l) = reader.line(&strip(&sheets[k], b), cancel) {
-                        got.lock().unwrap().push((i, l));
-                    }
-                    step((count.fetch_add(1, Relaxed) + 1) as f32 / jobs.len() as f32);
-                }
-            });
+    let mut left: Vec<usize> = (0..jobs.len()).collect();
+    // Máy quá tải thì mô hình có lúc khựng cả phút, các dòng đang chờ bị quá giờ. Hỏi lại thì gần như luôn được.
+    for time in 1..=3 {
+        if timing {
+            eprintln!("soi lần {time}: {} dòng", left.len());
         }
-    });
+        let before = left.len();
+        left = round(&left, chandra::LINE.slots, cancel, &|i| {
+            let (k, _, b) = jobs[i];
+            let r = reader.line(&strip(&sheets[k], b), cancel);
+            if let (true, Err(e)) = (timing, &r) {
+                eprintln!("soi dòng {i}: {e:#}");
+            }
+            let Ok(l) = r else { return false };
+            let mut g = got.lock().unwrap();
+            g.push((i, l));
+            step(g.len() as f32 / jobs.len() as f32);
+            true
+        });
+        if left.is_empty() || time == 3 || cancel.load(Relaxed) {
+            break;
+        }
+        // Không đọc được dòng nào nữa: tiến trình đã treo hoặc đã tắt, mở lại từ đầu.
+        if left.len() == before || !reader.alive() {
+            drop(reader);
+            match chandra::Reader::start(engine, &chandra::LINE, cpu, cancel) {
+                Ok(r) => reader = r,
+                Err(_) => break,
+            }
+        }
+    }
+    left.iter().for_each(|&i| unread[jobs[i].0] += 1);
     for (i, letters) in got.into_inner().unwrap() {
         let (k, l, b) = jobs[i];
         let (toks, sure) = split(&letters, b);
@@ -155,7 +196,7 @@ fn inspect(sheets: &[Sheet], lines: &[Option<Vec<Vec<vote::Token>>>], wanted: &[
             (out[k].0[l], out[k].1[l]) = (toks, sure);
         }
     }
-    Ok(out)
+    Ok((out, unread))
 }
 
 /// Ảnh một dòng ở tỉ lệ tự nhiên, chữ cao cỡ mô hình quen nhìn.
@@ -369,7 +410,12 @@ pub fn run(
                 blocks.retain(|b| !b.is_picture());
                 let (mut cells, lost) = fuse::attach(&blocks, &base, first, size);
                 match &closer {
-                    Ok(c) => fuse::confer(&mut cells, &blocks, &c[k].0, &c[k].1, size),
+                    Ok((c, unread)) => {
+                        fuse::confer(&mut cells, &blocks, &c[k].0, &c[k].1, size);
+                        if unread[k] > 0 {
+                            s.warnings.push(format!("Còn {} dòng chưa được soi lại vì mô hình soi chữ không trả lời kịp, có thể do máy quá tải. Hãy dò kỹ trang này, hoặc đọc lại khi máy rảnh hơn", unread[k]));
+                        }
+                    }
                     Err(e) => s.warnings.push(format!("Không mở được mô hình soi chữ ({e:#}) nên các từ đoán nhầm khó phát hiện hơn")),
                 }
                 s.warnings.extend(lost.iter().take(3).map(|t| format!("Có thể thiếu một đoạn, xem lại chỗ: “{t}”")));
@@ -446,6 +492,37 @@ mod tests {
     fn repeated_corrections_are_counted_once() {
         let w = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(mended_list(&[w("điện", "diện"), w("để", "đề"), w("điện", "diện")]), "điện → diện (2), để → đề");
+    }
+
+    #[test]
+    fn lines_that_fail_are_handed_back() {
+        let go = AtomicBool::new(false);
+        let todo: Vec<usize> = (10..40).collect();
+        // Nhóm đầu bị quá giờ, các dòng sau vẫn đọc bình thường: chỉ nhóm đầu phải hỏi lại.
+        let asked = Mutex::new(Vec::new());
+        let left = round(&todo, 4, &go, &|i| {
+            asked.lock().unwrap().push(i);
+            i >= 14
+        });
+        assert_eq!(left, [10, 11, 12, 13]);
+        asked.lock().unwrap().sort();
+        assert_eq!(*asked.lock().unwrap(), todo);
+        assert!(round(&left, 4, &go, &|_| true).is_empty());
+    }
+
+    #[test]
+    fn a_dead_model_is_not_asked_about_every_line() {
+        let go = AtomicBool::new(false);
+        let todo: Vec<usize> = (0..500).collect();
+        let asked = AtomicUsize::new(0);
+        let left = round(&todo, 4, &go, &|_| {
+            asked.fetch_add(1, Relaxed);
+            false
+        });
+        assert_eq!(left, todo);
+        assert!(asked.load(Relaxed) < 12);
+        // Người dùng bấm Dừng thì không hỏi thêm dòng nào.
+        assert_eq!(round(&todo, 4, &AtomicBool::new(true), &|_| panic!("đã dừng rồi")), todo);
     }
 
     #[test]
