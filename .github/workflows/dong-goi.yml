@@ -101,7 +101,7 @@ jobs:
       # Máy của GitHub không có card đồ họa: Linux chạy cả trang bằng CPU, Mac chỉ đủ RAM cho mô hình soi chữ.
       - name: Tải mô hình rồi đọc cả trang mẫu
         if: runner.os == 'Linux'
-        env: { QUETCHU_CARD: none, THU_MO_HINH: "1", SAI_NHIEU_NHAT: "2" }
+        env: { THU_THEM: "--cpu", THU_MO_HINH: "1", SAI_NHIEU_NHAT: "2" }
         run: |
           chmod +x dist/*.AppImage && mkdir -p dist/tam
           dist/quet-chu-*.AppImage --appimage-extract-and-run --cli --tai-mo-hinh

@@ -9,7 +9,7 @@ use crate::markup;
 use crate::ocr::{Engine, Mode, Word};
 use crate::photo::Photo;
 use crate::chandra::{self, Letter};
-use crate::{contents, fuse, marks, rectify, vote};
+use crate::{contents, fuse, marks, rectify, store, vote};
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -27,6 +27,8 @@ pub struct Settings {
     pub lang: Lang,
     /// Giữ nguyên chỗ xuống dòng như trên giấy thay vì nối thành đoạn.
     pub keep_lines: bool,
+    /// Chạy mô hình bằng CPU: chậm hơn nhiều, dành cho máy không có card đồ họa phù hợp.
+    pub cpu: bool,
 }
 
 #[derive(Clone)]
@@ -105,7 +107,7 @@ pub fn mended_list(m: &[(String, String)]) -> String {
 type Eyes = (Vec<Vec<vote::Token>>, Vec<Vec<f32>>);
 
 /// Cắt từng dòng chữ của các trang cho mô hình soi chữ đọc. Nó không thấy câu trên câu dưới nên ít đoán hơn.
-fn inspect(sheets: &[Sheet], lines: &[Option<Vec<Vec<vote::Token>>>], wanted: &[bool], engine: &Engine, cancel: &AtomicBool, step: &(dyn Fn(f32) + Sync)) -> Result<Vec<Eyes>> {
+fn inspect(sheets: &[Sheet], lines: &[Option<Vec<Vec<vote::Token>>>], wanted: &[bool], engine: &Engine, cpu: bool, cancel: &AtomicBool, step: &(dyn Fn(f32) + Sync)) -> Result<Vec<Eyes>> {
     let mut out: Vec<Eyes> = lines.iter().map(|l| { let n = l.as_ref().map_or(0, Vec::len); (vec![Vec::new(); n], vec![Vec::new(); n]) }).collect();
     let mut jobs: Vec<(usize, usize, [f32; 4])> = Vec::new();
     for (k, ls) in lines.iter().enumerate().filter(|(k, _)| wanted[*k]) {
@@ -125,7 +127,7 @@ fn inspect(sheets: &[Sheet], lines: &[Option<Vec<Vec<vote::Token>>>], wanted: &[
     if jobs.is_empty() {
         return Ok(out);
     }
-    let reader = chandra::Reader::start(engine, &chandra::LINE, cancel)?;
+    let reader = chandra::Reader::start(engine, &chandra::LINE, cpu, cancel)?;
     let (next, count) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let got: Mutex<Vec<(usize, Vec<Letter>)>> = Mutex::new(Vec::new());
     std::thread::scope(|sc| {
@@ -215,6 +217,8 @@ pub fn run(
     let total = singles * (plan.len() + HEAVY + CLOSE);
     let done = AtomicUsize::new(0);
     let model: Mutex<HashMap<usize, Result<Vec<Letter>>>> = Mutex::new(HashMap::new());
+    // Bằng CPU thì thanh tiến độ đứng yên vài phút mỗi trang, nên phải nói rõ đang tới đâu.
+    let label = || if set.cpu { format!("Đọc bằng CPU, xong {}/{singles} trang", model.lock().unwrap().len()) } else { "Đọc chữ".into() };
     let absent: Mutex<Option<String>> = Mutex::new(None);
     let (tm, rm) = mpsc::channel::<(usize, Arc<image::GrayImage>)>();
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -244,13 +248,13 @@ pub fn run(
                         }
                     }
                     let d = done.fetch_add(1, Relaxed) + 1;
-                    progress("Đọc chữ", d as f32 / total as f32);
+                    progress(&label(), d as f32 / total as f32);
                 }
             });
         }
         sc.spawn(|| {
             // Mở mô hình ngay từ đầu, trong lúc các trang còn đang được ghép.
-            let mut reader = chandra::Reader::start(engine, &chandra::PAGE, cancel);
+            let mut reader = chandra::Reader::start(engine, &chandra::PAGE, set.cpu, cancel);
             for (k, img) in rm {
                 let mut one = match &mut reader {
                     Ok(r) => r.read(&img, cancel),
@@ -259,14 +263,14 @@ pub fn run(
                 // Sập giữa chừng (thường do phần mềm khác giành bộ nhớ card): mở lại một lần.
                 if one.is_err() && !cancel.load(Relaxed) && reader.as_mut().is_ok_and(|r| !r.alive()) {
                     drop(reader);
-                    reader = chandra::Reader::start(engine, &chandra::PAGE, cancel);
+                    reader = chandra::Reader::start(engine, &chandra::PAGE, set.cpu, cancel);
                     if let Ok(r) = &reader {
                         one = r.read(&img, cancel);
                     }
                 }
                 model.lock().unwrap().insert(k, one);
                 let d = done.fetch_add(HEAVY, Relaxed) + HEAVY;
-                progress("Đọc chữ", d as f32 / total as f32);
+                progress(&label(), d as f32 / total as f32);
             }
             if let Err(e) = reader {
                 *absent.lock().unwrap() = Some(format!("{e:#}"));
@@ -345,10 +349,12 @@ pub fn run(
     // Ghép câu chữ của mô hình mạnh với vị trí và ý kiến của bộ đọc phụ.
     let mut model = model.into_inner().unwrap();
     let absent = absent.into_inner().unwrap();
+    // Có mô hình mà card không chạy nổi thì vẫn còn đường CPU.
+    let advice = if set.cpu || !store::missing(engine).is_empty() { "" } else { ". Bật chế độ đọc bằng CPU rồi đọc lại thì đúng hơn nhiều, nhưng mỗi trang mất vài phút" };
     let mut strong: Vec<Option<Fused>> = Vec::new();
     let wanted: Vec<bool> = (0..sheets.len()).map(|k| matches!(model.get(&k), Some(Ok(_)))).collect();
     let base_done = done.load(Relaxed) as f32;
-    let closer = inspect(&sheets, &raw, &wanted, engine, cancel, &|f| progress("Soi từng dòng", (base_done + f * (singles * CLOSE) as f32) / total as f32));
+    let closer = inspect(&sheets, &raw, &wanted, engine, set.cpu, cancel, &|f| progress("Soi từng dòng", (base_done + f * (singles * CLOSE) as f32) / total as f32));
     if cancel.load(Relaxed) {
         anyhow::bail!("Đã dừng theo yêu cầu");
     }
@@ -376,7 +382,7 @@ pub fn run(
             _ => None,
         });
         if let Some(e) = &absent {
-            s.warnings.push(format!("Không dùng được mô hình mạnh: {e}. Đây là kết quả của bộ đọc phụ nên sai nhiều hơn"));
+            s.warnings.push(format!("Không dùng được mô hình mạnh: {e}. Đây là kết quả của bộ đọc phụ nên sai nhiều hơn{advice}"));
         }
     }
     fuse::spread(&mut strong.iter_mut().flatten().map(|f| &mut f.cells).collect::<Vec<_>>());
@@ -444,7 +450,7 @@ mod tests {
 
     #[test]
     fn letter_positions_are_only_needed_for_vietnamese() {
-        let s = |lang| Settings { lang, keep_lines: false };
+        let s = |lang| Settings { lang, keep_lines: false, cpu: false };
         assert_eq!(plan(&s(Lang::VieEng)).last().unwrap().0, Mode::Classic);
         assert!(plan(&s(Lang::Eng)).iter().all(|p| p.0 == Mode::Neural));
     }

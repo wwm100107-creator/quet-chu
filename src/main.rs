@@ -141,7 +141,7 @@ impl App {
             zoom: 1.0,
             para: None,
             jump: false,
-            set: Settings { lang: Lang::VieEng, keep_lines: false },
+            set: Settings { lang: Lang::VieEng, keep_lines: false, cpu: false },
             opt: Options { mark: true, page_breaks: true },
             job: None,
             note: None,
@@ -410,6 +410,7 @@ impl App {
                 if ui.add_enabled(!self.pages.is_empty(), go).clicked() {
                     self.read(&ctx);
                 }
+                ui.checkbox(&mut self.set.cpu, "Đọc bằng CPU (chậm)").on_hover_text("Bật khi máy không có card đồ họa đủ mạnh, hoặc card đang bận việc khác.\nKết quả tốt như dùng card, nhưng mỗi trang mất vài phút và cần khoảng 8 GB RAM còn trống.");
                 if let Some(n) = &mut self.need {
                     if ui.button("Tải mô hình").on_hover_text("Chưa có mô hình đọc chữ nên app chỉ dùng bộ đọc phụ, sai nhiều hơn hẳn").clicked() {
                         n.open = true;
@@ -739,7 +740,7 @@ impl App {
             match &*n.fit.lock().unwrap() {
                 None => ui.weak("Đang xem card đồ họa của máy..."),
                 Some(Ok(())) => ui.label("Card đồ họa của máy này chạy được."),
-                Some(Err(e)) => ui.colored_label(ui.visuals().warn_fg_color, format!("Máy này hiện chưa chạy được mô hình: {e}. Tải về rồi app vẫn phải dùng bộ đọc phụ cho tới khi có đủ bộ nhớ card.")),
+                Some(Err(e)) => ui.colored_label(ui.visuals().warn_fg_color, format!("Card đồ họa hiện chưa chạy được mô hình: {e}. Tải về rồi vẫn đọc được: bật “Đọc bằng CPU (chậm)”, mỗi trang mất vài phút.")),
             };
             ui.add_space(4.0);
             ui.weak(format!("Lưu ở: {}", n.place));
@@ -898,8 +899,9 @@ mod tests {
 
     fn wait(h: &mut Harness<'_, App>) {
         let t = std::time::Instant::now();
+        let most = if h.state().set.cpu { 1500 } else { 170 };
         while h.state().job.is_some() {
-            assert!(t.elapsed().as_secs() < 170, "xử lý quá lâu");
+            assert!(t.elapsed().as_secs() < most, "xử lý quá lâu");
             std::thread::sleep(std::time::Duration::from_millis(40));
             h.step();
         }
@@ -919,6 +921,7 @@ mod tests {
         h.state_mut().need = Some(Need { size: 7_650_939_648, place: "/nha/du-lieu".into(), fit: fit.clone(), open: true });
         h.run_steps(4);
         assert!(h.query_by_label_contains("chưa chạy được mô hình: máy không có card").is_some());
+        assert!(h.query_by_label_contains("bật “Đọc bằng CPU (chậm)”").is_some());
         assert!(h.query_by_label_contains("/nha/du-lieu").is_some());
         *fit.lock().unwrap() = Some(Ok(()));
         h.run_steps(4);
@@ -932,7 +935,24 @@ mod tests {
         assert!(h.query_by_label("Để sau").is_some());
     }
 
-    /// Đọc trang mẫu đi kèm mã nguồn bằng mô hình thật: chỉ chạy khi đặt `QUETCHU_TEST_SAMPLE`.
+    #[test]
+    fn cpu_reading_is_off_until_ticked() {
+        let mut h = Harness::builder().with_size([980.0, 600.0]).build_eframe(|cc| App::new(cc, Vec::new()));
+        h.state_mut().need = None;
+        h.run_steps(4);
+        assert!(!h.state().set.cpu);
+        // Cửa sổ nhỏ nhất vẫn phải thấy trọn nút.
+        let r = h.get_by_label("Đọc bằng CPU (chậm)").rect();
+        assert!(r.left() >= 0.0 && r.right() <= 980.0 && r.bottom() <= 600.0);
+        for on in [true, false] {
+            h.get_by_label("Đọc bằng CPU (chậm)").click();
+            h.run_steps(3);
+            assert_eq!(h.state().set.cpu, on);
+        }
+    }
+
+    /// Đọc trang mẫu đi kèm mã nguồn bằng mô hình thật: chỉ chạy khi đặt `QUETCHU_TEST_SAMPLE` (đặt là `cpu` thì bấm
+    /// nút đọc bằng CPU trước).
     #[test]
     fn sample_photos_become_text() {
         if std::env::var_os("QUETCHU_TEST_SAMPLE").is_none() {
@@ -951,8 +971,23 @@ mod tests {
         h.step();
         wait(&mut h);
         assert_eq!((h.state().pages.len(), h.state().pages[0].sups.len()), (1, 1));
+        let cpu = std::env::var("QUETCHU_TEST_SAMPLE").is_ok_and(|v| v == "cpu");
+        if cpu {
+            h.get_by_label("Đọc bằng CPU (chậm)").click();
+            h.run_steps(2);
+        }
         h.get_by_label("Đọc chữ").click();
         h.run_steps(2);
+        if cpu {
+            // Đợi các lượt của bộ đọc phụ xong để thấy dòng trạng thái của riêng chế độ CPU.
+            let t = std::time::Instant::now();
+            while h.query_by_label("Đọc bằng CPU, xong 0/1 trang").is_none() {
+                assert!(t.elapsed().as_secs() < 170 && h.state().job.is_some(), "không thấy trạng thái đọc bằng CPU");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                h.step();
+            }
+            shot(&mut h, "dang-doc-cpu");
+        }
         wait(&mut h);
         let words = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
         let got = words(&h.state().results[0].paras.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" "));
@@ -961,7 +996,7 @@ mod tests {
         h.state_mut().para = Some(2);
         h.state_mut().jump = true;
         h.run_steps(8);
-        shot(&mut h, "trang-mau");
+        shot(&mut h, if cpu { "trang-mau-cpu" } else { "trang-mau" });
     }
 
     #[test]

@@ -2903,7 +2903,7 @@ checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
 
 [[package]]
 name = "quetchu"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "docx-rs",

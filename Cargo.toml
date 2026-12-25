@@ -1,6 +1,6 @@
 [package]
 name = "quetchu"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Quét chữ từ ảnh chụp trang sách, tự ghép hình sup, chạy hoàn toàn trên máy"
 license = "MIT"

@@ -35,7 +35,9 @@ Terminal: `xattr -dr com.apple.quarantine /Applications/QuetChu.app`
 ## Cần máy thế nào
 
 - **Card đồ họa còn trống khoảng 6,3 GB bộ nhớ** (NVIDIA hoặc AMD có driver Vulkan), hoặc Mac chip Apple từ 16 GB RAM.
-- Máy yếu hơn vẫn dùng được, nhưng app chỉ còn bộ đọc phụ, sai nhiều hơn hẳn và có báo ở từng trang.
+- Không có card như vậy thì bật **Đọc bằng CPU (chậm)** cạnh nút Đọc chữ: vẫn hai mô hình đó, nhưng mỗi trang mất vài
+  phút và cần khoảng 8 GB RAM còn trống.
+- Không bật thì app chỉ còn bộ đọc phụ, sai nhiều hơn hẳn và có báo ở từng trang.
 - Ổ đĩa trống khoảng 8 GB.
 - Với card NVIDIA RTX 2000 Ada, mỗi trang mất khoảng 35 giây.
 
@@ -74,15 +76,15 @@ Terminal: `xattr -dr com.apple.quarantine /Applications/QuetChu.app`
 
 ```
 quetchu-cli <ảnh hoặc thư mục> --xuat ket-qua.docx --xuat ket-qua.pdf
+quetchu-cli <ảnh hoặc thư mục> --cpu --xuat ket-qua.docx
 quetchu-cli --tai-mo-hinh
 quetchu-cli --help
 ```
 
 Trong AppImage: `./quet-chu-….AppImage --cli …`. Trên Mac: `/Applications/QuetChu.app/Contents/MacOS/quetchu-cli`.
 
-Máy có nhiều card thì chọn bằng biến `QUETCHU_CARD` (tên lấy từ `llama-server --list-devices`). Máy không có card
-đồ họa phù hợp vẫn chạy được mô hình bằng CPU với `QUETCHU_CARD=none`: đọc trang mẫu đúng như dùng card nhưng rất chậm,
-khoảng 4 phút một trang trên máy 4 nhân, 16 GB RAM.
+Máy có nhiều card thì chọn bằng biến `QUETCHU_CARD` (tên lấy từ `llama-server --list-devices`). `--cpu` là nút
+**Đọc bằng CPU (chậm)** trong app: trang mẫu đọc đúng như dùng card, mất khoảng 4 phút trên máy 4 nhân, 16 GB RAM.
 
 ## Mô hình nằm ở đâu, gỡ app thế nào
 
@@ -101,7 +103,7 @@ Gỡ app: xoá app và thư mục đó.
 2. `mosaic.rs`: chồng hình sup lên trang chính, mỗi điểm lấy từ ảnh rõ nhất. Căn xong thì soát lại từng vùng; vùng nào
    lệch thì tính lại phép đặt hình, vẫn không khớp thì dùng ảnh trang chính ở đó.
 3. `rectify.rs`, `clean.rs`: đo độ nghiêng của dòng chữ ở từng vùng rồi nắn thẳng, san sáng, bỏ bóng gáy sách.
-4. `chandra.rs`, `markup.rs`: mô hình Chandra OCR 2 đọc cả trang trên card đồ họa, cho ra câu chữ và bố cục.
+4. `chandra.rs`, `markup.rs`: mô hình Chandra OCR 2 đọc cả trang trên card đồ họa hoặc CPU, cho ra câu chữ và bố cục.
 5. `ocr.rs`, `vote.rs`, `vn.rs`: bộ đọc phụ (Tesseract) đọc cùng trang đó, cho biết từng từ nằm đâu.
    Rồi mô hình soi chữ (PaddleOCR-VL bản dạy riêng tiếng Việt) đọc lại từng dòng cắt rời. Nó không thấy câu trên câu
    dưới nên ít đoán theo ngữ cảnh hơn.
@@ -126,7 +128,7 @@ bash dong-goi/goi.sh           # đóng gói vào dist/
 Đẩy nhãn `v…` lên GitHub thì [quy trình đóng gói](.github/workflows/dong-goi.yml) tự dựng cả ba bản và phát hành.
 
 Vài phép thử cần thêm thứ khác nên mặc định bỏ qua: `QUETCHU_TEST_IMAGES=<thư mục ảnh>` để thử trên ảnh thật,
-`QUETCHU_TEST_SAMPLE=1` để đọc trang mẫu bằng mô hình thật.
+`QUETCHU_TEST_SAMPLE=1` (hoặc `cpu`) để đọc trang mẫu bằng mô hình thật.
 
 ## Giấy phép
 

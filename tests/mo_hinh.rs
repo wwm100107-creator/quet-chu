@@ -12,11 +12,13 @@ fn the_line_model_reads_one_line_of_the_sample() {
     // Dòng "1.1. Vì sao ảnh chụp khó đọc".
     let line = image::imageops::crop_imm(&im, 225, 370, 450, 62).to_image();
     let go = AtomicBool::new(false);
-    let t = std::time::Instant::now();
-    let r = Reader::start(&e, &LINE, &go).unwrap();
-    println!("mở mô hình {:.1} giây", t.elapsed().as_secs_f32());
-    let t = std::time::Instant::now();
-    let s: String = r.line(&line, &go).unwrap().iter().map(|l| l.0).collect();
-    println!("đọc một dòng {:.1} giây: {s}", t.elapsed().as_secs_f32());
-    assert_eq!(s.trim(), "1.1. Vì sao ảnh chụp khó đọc");
+    for cpu in [false, true] {
+        let t = std::time::Instant::now();
+        let r = Reader::start(&e, &LINE, cpu, &go).unwrap();
+        println!("cpu {cpu}: mở mô hình {:.1} giây", t.elapsed().as_secs_f32());
+        let t = std::time::Instant::now();
+        let s: String = r.line(&line, &go).unwrap().iter().map(|l| l.0).collect();
+        println!("đọc một dòng {:.1} giây: {s}", t.elapsed().as_secs_f32());
+        assert_eq!(s.trim(), "1.1. Vì sao ảnh chụp khó đọc");
+    }
 }

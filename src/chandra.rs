@@ -1,4 +1,4 @@
-//! Hai mô hình đọc chữ, chạy lần lượt bằng llama.cpp trên card đồ họa của máy: Chandra OCR 2 đọc cả trang, và
+//! Hai mô hình đọc chữ, chạy lần lượt bằng llama.cpp trên card đồ họa của máy (hoặc CPU, rất chậm): Chandra OCR 2 đọc cả trang, và
 //! PaddleOCR-VL bản dạy riêng tiếng Việt soi lại từng dòng.
 //!
 //! `llama-server` là một tiến trình riêng, chỉ mở trong máy (127.0.0.1), sống đúng trong lúc đọc rồi tắt để trả
@@ -102,8 +102,11 @@ pub fn pick_device(list: &str, need: u64) -> Result<String> {
     Ok(best.0.clone())
 }
 
-/// Thiết bị sẽ dùng để chạy `spec`. `QUETCHU_CARD` ép dùng một thiết bị (tên theo `llama-server --list-devices`,
-/// hoặc `none` để chạy bằng CPU, rất chậm).
+/// Tên thiết bị khi không dùng card nào.
+const CPU: &str = "none";
+
+/// Card sẽ dùng để chạy `spec`. `QUETCHU_CARD` ép dùng một thiết bị (tên theo `llama-server --list-devices`,
+/// hoặc `none` để chạy bằng CPU).
 pub fn device(e: &Engine, spec: &Spec) -> Result<String> {
     if let Ok(d) = std::env::var("QUETCHU_CARD") {
         return Ok(d);
@@ -117,13 +120,13 @@ fn server(e: &Engine) -> PathBuf {
 }
 
 impl Reader {
-    /// Mở mô hình và đợi tới khi nó sẵn sàng.
-    pub fn start(e: &Engine, spec: &Spec, cancel: &AtomicBool) -> Result<Reader> {
-        let device = device(e, spec)?;
+    /// Mở mô hình và đợi tới khi nó sẵn sàng. `cpu`: không dùng card đồ họa.
+    pub fn start(e: &Engine, spec: &Spec, cpu: bool, cancel: &AtomicBool) -> Result<Reader> {
+        let device = if cpu { CPU.to_string() } else { device(e, spec)? };
         Reader::open(e, spec, &device, &[], cancel).or_else(|why| {
             // Có card không chạy nổi phần nhìn ảnh (thiếu kiểu số bf16) nên tiến trình tự tắt. Để CPU lo phần đó
             // thì chậm hơn nhưng vẫn đọc được.
-            if device == "none" || !why.is::<Died>() || cancel.load(Relaxed) {
+            if device == CPU || !why.is::<Died>() || cancel.load(Relaxed) {
                 return Err(why);
             }
             Reader::open(e, spec, &device, &["--no-mmproj-offload"], cancel).map_err(|_| why)
@@ -144,6 +147,8 @@ impl Reader {
             .arg(&eyes)
             .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-dev", device, "-ngl", "99"])
             .args(["-c", &spec.context.to_string(), "-np", &spec.slots.to_string(), "-fa", "on", "--offline", "--no-webui"])
+            // Chạy vài phút liền trên CPU thì nhường việc khác của máy, chỉ chậm thêm chút ít.
+            .args(if device == CPU { &["--prio", "-1"][..] } else { &[] })
             .args(more)
             .env("LLAMA_API_KEY", &key)
             .stdout(Stdio::null())
@@ -151,7 +156,7 @@ impl Reader {
             .spawn()
             .context("không chạy được llama-server")?;
         let leash = leash::Leash::hold(&child);
-        let mut r = Reader { child, port, key, slow: device == "none" || !more.is_empty(), _leash: leash };
+        let mut r = Reader { child, port, key, slow: device == CPU || !more.is_empty(), _leash: leash };
         let t = Instant::now();
         loop {
             if cancel.load(Relaxed) {

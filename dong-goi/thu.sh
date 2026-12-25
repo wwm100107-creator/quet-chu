@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Chạy thử đúng gói vừa đóng, trên trang mẫu: bash dong-goi/thu.sh
 # Mặc định máy thử không có mô hình lớn nên app dùng bộ đọc phụ; THU_MO_HINH=1 thì đòi kết quả của mô hình.
+# THU_THEM: tham số thêm cho dòng lệnh, ví dụ --cpu.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export QUETCHU_DATA=${QUETCHU_DATA:-$PWD/dist/tam/du-lieu}
@@ -17,7 +18,7 @@ case "$(uname -s)" in
   *) cli=("$nha/Quet Chu/quetchu-cli.exe") ;;
 esac
 ra=dist/tam/ket-qua; rm -rf $ra; mkdir -p $ra
-"${cli[@]}" tests/mau --xuat $ra/a.txt --xuat $ra/a.docx --xuat $ra/a.pdf | tee $ra/nhat-ky.txt
+"${cli[@]}" tests/mau ${THU_THEM:-} --xuat $ra/a.txt --xuat $ra/a.docx --xuat $ra/a.pdf | tee $ra/nhat-ky.txt
 echo "----------------"; cat $ra/a.txt; echo "----------------"
 grep -q "2 ảnh (0 bỏ qua) -> 1 trang" $ra/nhat-ky.txt
 [ "$(head -c 4 $ra/a.pdf)" = "%PDF" ] && [ "$(head -c 2 $ra/a.docx)" = "PK" ]

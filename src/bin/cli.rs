@@ -13,6 +13,7 @@ Cách dùng: quetchu-cli <ảnh hoặc thư mục>... --xuat <file.docx|.pdf|.tx
 
   --xuat <file>         Có thể lặp lại để xuất nhiều định dạng một lượt
   --ngon-ngu <vie|vie+eng|eng>   Mặc định vie+eng
+  --cpu                 Chạy mô hình bằng CPU, dành cho máy không có card đồ họa phù hợp; mỗi trang mất vài phút
   --giu-dong            Giữ nguyên chỗ xuống dòng như trên giấy
   --khong-danh-dau      Không tô vàng từ nên xem lại
   --chi-gom             Chỉ in kết quả gom ảnh theo trang, không đọc chữ
@@ -37,7 +38,7 @@ fn fetch() -> Result<()> {
 fn main() -> Result<()> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut outs: Vec<PathBuf> = Vec::new();
-    let mut set = Settings { lang: Lang::VieEng, keep_lines: false };
+    let mut set = Settings { lang: Lang::VieEng, keep_lines: false, cpu: false };
     let mut opt = Options { mark: true, page_breaks: true };
     let (mut only_group, mut dump) = (false, None::<PathBuf>);
     let mut it = std::env::args_os().skip(1);
@@ -53,6 +54,7 @@ fn main() -> Result<()> {
                     _ => bail!("Ngôn ngữ phải là vie, vie+eng hoặc eng"),
                 }
             }
+            Some("--cpu") => set.cpu = true,
             Some("--giu-dong") => set.keep_lines = true,
             Some("--khong-danh-dau") => opt.mark = false,
             Some("--chi-gom") => only_group = true,

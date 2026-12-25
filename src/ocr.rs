@@ -1,4 +1,4 @@
-//! Gọi Tlet exe = std::env::current_exe().and_then(|e| if cfg!(unix) { e.canonicalize() } else { Ok(e) }).contextsseract cục bộ. Mỗi lần đọc là một tiến trình riêng, nên ảnh lạ có làm nó sập thì app vẫn sống.
+//! Gọi Tesseract cục bộ. Mỗi lần đọc là một tiến trình riêng, nên ảnh lạ có làm nó sập thì app vẫn sống.
 use crate::img::Gray;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
