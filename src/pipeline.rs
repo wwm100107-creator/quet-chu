@@ -33,6 +33,9 @@ pub struct Settings {
     pub cpu: bool,
 }
 
+/// Lời khuyên đi kèm cảnh báo khi có mô hình mà card không chạy nổi. App hiện ô đọc bằng CPU khi thấy câu này.
+pub const TRY_CPU: &str = ". Bật chế độ đọc bằng CPU rồi đọc lại thì đúng hơn nhiều, nhưng mỗi trang mất vài phút";
+
 #[derive(Clone)]
 pub struct PageOut {
     pub title: String,
@@ -590,7 +593,7 @@ pub fn run(
     let mut model = model.into_inner().unwrap();
     let absent = absent.into_inner().unwrap();
     // Có mô hình mà card không chạy nổi thì vẫn còn đường CPU.
-    let advice = if set.cpu || !store::missing(engine).is_empty() { "" } else { ". Bật chế độ đọc bằng CPU rồi đọc lại thì đúng hơn nhiều, nhưng mỗi trang mất vài phút" };
+    let advice = if set.cpu || !store::missing(engine).is_empty() { "" } else { TRY_CPU };
     let mut strong: Vec<Option<Fused>> = Vec::new();
     let mut numbers: Vec<Option<String>> = vec![None; sheets.len()];
     let wanted: Vec<bool> = (0..sheets.len()).map(|k| matches!(model.get(&k), Some(Ok(_)))).collect();

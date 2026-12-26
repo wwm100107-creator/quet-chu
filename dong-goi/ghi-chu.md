@@ -1,5 +1,8 @@
 Biến ảnh chụp trang sách thành Word, PDF hoặc văn bản, chạy ngay trên máy.
 
+**Mới trong 1.2.1:** máy có card đồ họa đủ mạnh thì app ẩn ô **Đọc bằng CPU (chậm)**, vì nó đọc không đúng hơn mà chậm
+hơn nhiều. Ô này vẫn có trên máy không có card đủ mạnh, và tự hiện khi card đang bận tới mức không chạy nổi mô hình.
+
 **Mới trong 1.2.0**
 
 - **Gom ảnh đúng hơn hẳn với ảnh chụp màn hình phóng to dần.** Bản cũ hay gộp nhiều trang làm một, nên mất trang, lẫn chữ,

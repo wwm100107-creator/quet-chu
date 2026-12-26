@@ -113,6 +113,10 @@ struct App {
     note: Option<(String, bool)>,
     find: Option<(String, String)>,
     need: Option<Need>,
+    /// Máy có card đồ họa đủ mạnh không; `None` là đang xem.
+    card: Arc<Mutex<Option<bool>>>,
+    /// Lần đọc vừa rồi card không chạy nổi mô hình.
+    stuck: bool,
     logo: Option<TextureHandle>,
     /// Hình minh hoạ của trang đang sửa: (lần đọc, trang, đoạn).
     figures: HashMap<(u64, usize, usize), TextureHandle>,
@@ -149,6 +153,8 @@ impl App {
             note: None,
             find: None,
             need: None,
+            card: card(&cc.egui_ctx),
+            stuck: false,
             logo: None,
             figures: HashMap::new(),
             fitted: false,
@@ -260,6 +266,7 @@ impl App {
                 self.note = Some((t, guess > 0 || !bad.is_empty()));
             }
             Msg::Read(Ok(r), pages) => {
+                self.stuck = r.iter().any(|p| p.warnings.iter().any(|w| w.contains(pipeline::TRY_CPU)));
                 self.results = r;
                 self.pages = pages;
                 self.stale = false;
@@ -418,7 +425,9 @@ impl App {
                 if ui.add_enabled(!self.pages.is_empty(), go).clicked() {
                     self.read(&ctx);
                 }
-                ui.checkbox(&mut self.set.cpu, "Đọc bằng CPU (chậm)").on_hover_text("Bật khi máy không có card đồ họa đủ mạnh, hoặc card đang bận việc khác.\nKết quả tốt như dùng card, nhưng mỗi trang mất vài phút, máy yếu có khi hơn 10 phút.\nCần khoảng 8 GB RAM còn trống.");
+                if self.offers_cpu() {
+                    ui.checkbox(&mut self.set.cpu, "Đọc bằng CPU (chậm)").on_hover_text("Bật khi máy không có card đồ họa đủ mạnh, hoặc card đang bận việc khác.\nKết quả tốt như dùng card, nhưng mỗi trang mất vài phút, máy yếu có khi hơn 10 phút.\nCần khoảng 8 GB RAM còn trống.");
+                }
                 if let Some(n) = &mut self.need {
                     if ui.button("Tải mô hình").on_hover_text("Chưa có mô hình đọc chữ nên app chỉ dùng bộ đọc phụ, sai nhiều hơn hẳn").clicked() {
                         n.open = true;
@@ -777,7 +786,13 @@ impl App {
         }
     }
 
+    /// Card đủ mạnh thì đọc bằng CPU chỉ chậm hơn chứ không đúng hơn, nên không bày ra; trừ khi card vừa không chạy nổi.
+    fn offers_cpu(&self) -> bool {
+        self.set.cpu || self.stuck || *self.card.lock().unwrap() == Some(false)
+    }
+
     fn need_window(&mut self, ctx: &egui::Context) {
+        let cpu = if self.offers_cpu() { " Tải về rồi vẫn đọc được: bật “Đọc bằng CPU (chậm)”, mỗi trang mất vài phút." } else { "" };
         let Some(n) = &mut self.need else { return };
         if !n.open || self.job.is_some() {
             return;
@@ -789,7 +804,7 @@ impl App {
             match &*n.fit.lock().unwrap() {
                 None => ui.weak("Đang xem card đồ họa của máy..."),
                 Some(Ok(())) => ui.label("Card đồ họa của máy này chạy được."),
-                Some(Err(e)) => ui.colored_label(ui.visuals().warn_fg_color, format!("Card đồ họa hiện chưa chạy được mô hình: {e}. Tải về rồi vẫn đọc được: bật “Đọc bằng CPU (chậm)”, mỗi trang mất vài phút.")),
+                Some(Err(e)) => ui.colored_label(ui.visuals().warn_fg_color, format!("Card đồ họa hiện chưa chạy được mô hình: {e}.{cpu}")),
             };
             ui.add_space(4.0);
             ui.weak(format!("Lưu ở: {}", n.place));
@@ -850,6 +865,18 @@ fn need(ctx: &egui::Context) -> Option<Need> {
         cx.request_repaint();
     });
     Some(Need { size, place, fit, open: true })
+}
+
+/// Xem máy có card đủ mạnh không, ở luồng khác vì mất chừng một giây.
+fn card(ctx: &egui::Context) -> Arc<Mutex<Option<bool>>> {
+    let strong = Arc::new(Mutex::new(None));
+    let (s, cx) = (strong.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        let r = Engine::locate().is_ok_and(|e| chandra::strong_card(&e));
+        *s.lock().unwrap() = Some(r);
+        cx.request_repaint();
+    });
+    strong
 }
 
 fn side(a: Align) -> UiAlign {
@@ -1067,11 +1094,16 @@ mod tests {
     fn asks_before_downloading_and_can_be_put_off() {
         let mut h = Harness::builder().with_size([1360.0, 860.0]).build_eframe(|cc| App::new(cc, Vec::new()));
         let fit = Arc::new(Mutex::new(Some(Err("máy không có card".to_string()))));
+        h.state_mut().card = Arc::new(Mutex::new(Some(false)));
         h.state_mut().need = Some(Need { size: 7_650_939_648, place: "/nha/du-lieu".into(), fit: fit.clone(), open: true });
         h.run_steps(4);
         assert!(h.query_by_label_contains("chưa chạy được mô hình: máy không có card").is_some());
         assert!(h.query_by_label_contains("bật “Đọc bằng CPU (chậm)”").is_some());
         assert!(h.query_by_label_contains("/nha/du-lieu").is_some());
+        // Card đủ mạnh mà đang bận: không nhắc tới một ô không có trên màn hình.
+        h.state_mut().card = Arc::new(Mutex::new(Some(true)));
+        h.run_steps(4);
+        assert!(h.query_by_label_contains("chưa chạy được mô hình").is_some() && h.query_by_label_contains("Đọc bằng CPU").is_none());
         *fit.lock().unwrap() = Some(Ok(()));
         h.run_steps(4);
         assert!(h.query_by_label("Card đồ họa của máy này chạy được.").is_some());
@@ -1088,6 +1120,7 @@ mod tests {
     fn cpu_reading_is_off_until_ticked() {
         let mut h = Harness::builder().with_size([980.0, 600.0]).build_eframe(|cc| App::new(cc, Vec::new()));
         h.state_mut().need = None;
+        h.state_mut().card = Arc::new(Mutex::new(Some(false)));
         h.run_steps(4);
         assert!(!h.state().set.cpu);
         // Cửa sổ nhỏ nhất vẫn phải thấy trọn nút.
@@ -1098,6 +1131,30 @@ mod tests {
             h.run_steps(3);
             assert_eq!(h.state().set.cpu, on);
         }
+    }
+
+    #[test]
+    fn cpu_box_is_hidden_when_the_card_is_strong() {
+        let mut h = Harness::builder().with_size([980.0, 600.0]).build_eframe(|cc| App::new(cc, Vec::new()));
+        h.state_mut().need = None;
+        for known in [None, Some(true)] {
+            h.state_mut().card = Arc::new(Mutex::new(known));
+            h.run_steps(4);
+            assert!(h.query_by_label("Đọc bằng CPU (chậm)").is_none());
+        }
+        // Card bận nên lần đọc vừa rồi phải dùng bộ đọc phụ: trang nhắc bật đọc bằng CPU thì ô đó phải có.
+        let read = |h: &mut Harness<App>, warnings: Vec<String>| {
+            let page = PageOut { title: "a.png".into(), number: None, preview: Arc::new(image::GrayImage::new(6, 9)), paras: vec![], warnings, mended: vec![], renumbered: vec![] };
+            let (tx, rx) = mpsc::channel();
+            tx.send(Msg::Read(Ok(vec![page]), vec![Page { main: 0, sups: Vec::new() }])).unwrap();
+            let st = h.state_mut();
+            st.photos = vec![Photo::from_memory("a.png", Arc::new(image::RgbImage::new(6, 9)))];
+            st.job = Some(Job { rx, status: Default::default(), cancel: Default::default(), can_cancel: true });
+            h.run_steps(4);
+            h.query_by_label("Đọc bằng CPU (chậm)").is_some()
+        };
+        assert!(read(&mut h, vec![format!("Không dùng được mô hình mạnh: card đang bận{}", pipeline::TRY_CPU)]));
+        assert!(!read(&mut h, vec![]));
     }
 
     /// Đọc trang mẫu đi kèm mã nguồn bằng mô hình thật: chỉ chạy khi đặt `QUETCHU_TEST_SAMPLE` (đặt là `cpu` thì bấm
@@ -1122,6 +1179,8 @@ mod tests {
         assert_eq!((h.state().pages.len(), h.state().pages[0].sups.len()), (1, 1));
         let cpu = std::env::var("QUETCHU_TEST_SAMPLE").is_ok_and(|v| v == "cpu");
         if cpu {
+            h.state_mut().card = Arc::new(Mutex::new(Some(false)));
+            h.run_steps(2);
             h.get_by_label("Đọc bằng CPU (chậm)").click();
             h.run_steps(2);
         }

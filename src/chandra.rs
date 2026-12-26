@@ -78,28 +78,37 @@ fn hidden(exe: &Path) -> Command {
     c
 }
 
-/// Chọn card trong danh sách của llama.cpp: "Vulkan1: NVIDIA RTX ... (7956 MiB, 7188 MiB free)".
-/// Trả về tên thiết bị, hoặc lời giải thích vì sao không có cái nào dùng được.
-pub fn pick_device(list: &str, need: u64) -> Result<String> {
-    let mut all: Vec<(String, String, u64)> = Vec::new();
-    for l in list.lines() {
-        let Some((id, rest)) = l.trim().split_once(": ") else { continue };
-        let Some((name, mem)) = rest.rsplit_once(" (") else { continue };
-        let free = mem.split(',').nth(1).and_then(|m| m.trim().split(' ').next()?.parse().ok());
-        if let Some(free) = free {
-            all.push((id.to_string(), name.to_string(), free));
-        }
-    }
+/// Một card đồ họa; bộ nhớ tính bằng MiB.
+struct Card {
+    id: String,
+    name: String,
+    total: u64,
+    free: u64,
+}
+
+/// Các card thật trong danh sách của llama.cpp: "Vulkan1: NVIDIA RTX ... (7956 MiB, 7188 MiB free)".
+fn cards(list: &str) -> Vec<Card> {
+    let line = |l: &str| {
+        let (id, rest) = l.trim().split_once(": ")?;
+        let (name, mem) = rest.rsplit_once(" (")?;
+        let mut mem = mem.split(',').map(|m| m.trim().split(' ').next()?.parse().ok());
+        Some(Card { id: id.into(), name: name.into(), total: mem.next()??, free: mem.next()?? })
+    };
     // Card liền trong chip Intel báo nhiều bộ nhớ (mượn của RAM) nhưng chạy mô hình này thì sập. "llvmpipe" là
     // card giả lập bằng CPU của Linux.
-    let real: Vec<_> = all.iter().filter(|d| !(d.1.contains("Intel") && !d.1.contains("Arc") || d.1.contains("llvmpipe"))).collect();
-    let Some(best) = real.iter().max_by_key(|d| d.2) else {
+    list.lines().filter_map(line).filter(|c| !(c.name.contains("Intel") && !c.name.contains("Arc") || c.name.contains("llvmpipe"))).collect()
+}
+
+/// Trả về tên thiết bị sẽ dùng, hoặc lời giải thích vì sao không có cái nào dùng được.
+pub fn pick_device(list: &str, need: u64) -> Result<String> {
+    let real = cards(list);
+    let Some(best) = real.iter().max_by_key(|c| c.free) else {
         bail!("máy không có card đồ họa nào chạy được mô hình");
     };
-    if best.2 < need {
-        bail!("card {} chỉ còn trống {:.1} GB bộ nhớ, cần {:.1} GB. Hãy đóng game hoặc phần mềm đồ họa đang mở rồi đọc lại", best.1, best.2 as f32 / 1024.0, need as f32 / 1024.0);
+    if best.free < need {
+        bail!("card {} chỉ còn trống {:.1} GB bộ nhớ, cần {:.1} GB. Hãy đóng game hoặc phần mềm đồ họa đang mở rồi đọc lại", best.name, best.free as f32 / 1024.0, need as f32 / 1024.0);
     }
-    Ok(best.0.clone())
+    Ok(best.id.clone())
 }
 
 /// Tên thiết bị khi không dùng card nào.
@@ -111,8 +120,20 @@ pub fn device(e: &Engine, spec: &Spec) -> Result<String> {
     if let Ok(d) = std::env::var("QUETCHU_CARD") {
         return Ok(d);
     }
+    pick_device(&devices(e)?, spec.need)
+}
+
+fn devices(e: &Engine) -> Result<String> {
     let out = hidden(&server(e)).arg("--list-devices").output().context("không chạy được llama-server")?;
-    pick_device(&(String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)), spec.need)
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+}
+
+/// Máy có card đủ lớn để chạy mô hình đọc cả trang không, kể cả khi lúc này card đang bận việc khác.
+pub fn strong_card(e: &Engine) -> bool {
+    match std::env::var("QUETCHU_CARD") {
+        Ok(d) => d != CPU,
+        Err(_) => devices(e).is_ok_and(|l| cards(&l).iter().any(|c| c.total >= PAGE.need)),
+    }
 }
 
 fn server(e: &Engine) -> PathBuf {
@@ -614,6 +635,10 @@ mod tests {
         assert_eq!(pick_device(&nv(7188), 6300).unwrap(), "Vulkan1");
         assert!(pick_device(&nv(3000), 6300).unwrap_err().to_string().contains("đóng game"));
         assert!(pick_device(intel, 6300).unwrap_err().to_string().contains("không có card"));
+        // Card đang bận vẫn là card đủ mạnh; card nhỏ hay card liền trong chip thì không.
+        let strong = |l: &str| cards(l).iter().any(|c| c.total >= PAGE.need);
+        assert!(strong(&nv(7188)) && strong(&nv(300)));
+        assert!(!strong(intel) && !strong("") && !strong("  Vulkan0: NVIDIA GeForce GTX 1650 (4096 MiB, 3900 MiB free)"));
         // Mac báo tên khác; card giả lập của Linux thì không tính.
         assert_eq!(pick_device("Available devices:\n  MTL0: Apple M2 (10922 MiB, 10922 MiB free)\n  BLAS: Accelerate (0 MiB, 0 MiB free)", 6300).unwrap(), "MTL0");
         assert!(pick_device("  Vulkan0: llvmpipe (LLVM 20.1.2, 256 bits) (15990 MiB, 15990 MiB free)", 6300).is_err());

@@ -40,7 +40,8 @@ Terminal: `xattr -dr com.apple.quarantine /Applications/QuetChu.app`
 
 - **Card đồ họa còn trống khoảng 6,3 GB bộ nhớ** (NVIDIA hoặc AMD có driver Vulkan), hoặc Mac chip Apple từ 16 GB RAM.
 - Không có card như vậy thì bật **Đọc bằng CPU (chậm)** cạnh nút Đọc chữ: vẫn hai mô hình đó, nhưng mỗi trang mất vài
-  phút (máy yếu có khi hơn 10 phút) và cần khoảng 8 GB RAM còn trống.
+  phút (máy yếu có khi hơn 10 phút) và cần khoảng 8 GB RAM còn trống. Máy có card đủ mạnh thì app ẩn ô này, chỉ hiện ra
+  khi card đang bận tới mức không chạy nổi mô hình.
 - Không bật thì app chỉ còn bộ đọc phụ, sai nhiều hơn hẳn và có báo ở từng trang.
 - Ổ đĩa trống khoảng 8 GB.
 - Với card NVIDIA RTX 2000 Ada, mỗi trang mất khoảng 35 giây.
